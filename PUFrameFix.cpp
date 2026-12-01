@@ -41,6 +41,7 @@ struct Config {
     int portableInstall = 1;
     int portableRegistry = 1;
     int logToFile = 1;
+    int audioRate = 44100;
 } g_cfg;
 
 static void Logf(const char* fmt, ...) {
@@ -340,6 +341,27 @@ static void WriteCall(DWORD at, void* to) {
     WriteMem(at, c, 5);
 }
 
+// ---- sound quality -------------------------------------------------------------
+// The sound library (EA's, 0x58A4F0 sets its defaults into 0x6B48D4...) mixes
+// into a stereo 16-bit primary buffer at the rate in [0x6B48DA] (word),
+// 22050 Hz by default (0x58A5C2), clamped to 11025...48000 (0x58A703). The
+// default is raised to audioRate (0: the game's 22050).
+static const DWORD kRateDefault = 0x58A5C2;       // mov word ptr [0x6B48DA], 0x5622
+static const BYTE  kRateDefaultBytes[] = { 0x66, 0xC7, 0x05, 0xDA, 0x48, 0x6B, 0x00, 0x22, 0x56 };
+static void SetAudioRate() {
+    int r = g_cfg.audioRate;
+    if (r <= 0) return;
+    if (r < 11025) r = 11025;
+    if (r > 48000) r = 48000;
+    if (!Matches(kRateDefault, kRateDefaultBytes, sizeof kRateDefaultBytes)) {
+        Logf("audio: 0x%06lX isn't as expected - rate left as it is\n", (unsigned long)kRateDefault);
+        return;
+    }
+    WORD w = (WORD)r;
+    WriteMem(kRateDefault + 7, &w, 2);
+    Logf("audio: mixing at %d Hz (the game's default is 22050)\n", r);
+}
+
 // ---- diagnostics -------------------------------------------------------------
 // Test builds: the first exceptions the game raises are logged with where they
 // happened (first chance, so ones the game handles itself show up too).
@@ -440,6 +462,8 @@ static void Init() {
     if (!IsSupportedExe()) { Logf("not the supported exe (3.50, timestamp 0x393C2E8F): nothing done\n"); return; }
     if (g_log) HookDiagnostics();
     g_cfg.portableInstall = IniInt("portableInstall", 1);
+    g_cfg.audioRate = IniInt("audioRate", 44100);
+    SetAudioRate();
     g_cfg.portableRegistry = IniInt("portableRegistry", 1);
     if (g_cfg.portableInstall) {
         SetCurrentDirectoryA(g_dir);
