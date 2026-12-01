@@ -234,11 +234,25 @@ static bool FromWindowsRegistry(const char* name) {
     Logf("registry: %s taken from the Windows registry\n", name);
     return true;
 }
+// With no renderer set yet, the Direct3D driver in the drivers folder (the
+// game's own default, "dx", isn't a file there): the first d3d*.dll found.
+static bool DefaultRenderer() {
+    char pat[MAX_PATH]; snprintf(pat, sizeof pat, "%sdrivers\\d3d*.dll", g_dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) { Logf("registry: no d3d*.dll in %sdrivers\\\n", g_dir); return false; }
+    FindClose(h);
+    if (char* dot = strrchr(fd.cFileName, '.')) *dot = 0;
+    WritePrivateProfileStringA("Registry", "Thrash Driver", fd.cFileName, g_iniPath);
+    Logf("registry: Thrash Driver defaults to %s (Direct3D)\n", fd.cFileName);
+    return true;
+}
 static LONG WINAPI HkRegQueryValueExA(HKEY k, LPCSTR name, LPDWORD res, LPDWORD type, LPBYTE data, LPDWORD size) {
     if (k != kFakeKey) return o_RegQueryValueExA(k, name, res, type, data, size);
     if (!name) return ERROR_FILE_NOT_FOUND;
     char v[300];
-    if (!IniValue(name, v, sizeof v) && !(FromWindowsRegistry(name) && IniValue(name, v, sizeof v))) {
+    if (!IniValue(name, v, sizeof v) && !(FromWindowsRegistry(name) && IniValue(name, v, sizeof v))
+        && !(!_stricmp(name, "Thrash Driver") && DefaultRenderer() && IniValue(name, v, sizeof v))) {
         Logf("registry: %s - not set yet\n", name);
         return ERROR_FILE_NOT_FOUND;
     }
@@ -288,6 +302,36 @@ static bool HookRegistry() {
         WriteMem(h.slot, &h.hook, 4);
     }
     return true;
+}
+
+// ---- renderer choice -----------------------------------------------------------
+// The 3D setup (0x467460, set3d.c) takes the renderer from the DRIVER setting
+// (0x657A38, from fe.txt): "registry" reads Thrash Driver and Thrash
+// Resolution from the registry, anything else is the driver's file name
+// itself. With no DRIVER line it's empty, and the game fails with "Could not
+// load .\drivers\". An empty DRIVER is made "registry" (at 0x4674AB, where
+// the setup copies it), so the renderer comes from the ini.
+static const DWORD kDriverCopy = 0x4674AB;        // mov edi, 0x657A38
+static const BYTE  kDriverCopyBytes[] = { 0xBF, 0x38, 0x7A, 0x65, 0x00 };
+static char* const g_driverSetting = (char*)0x657A38;
+extern "C" void __cdecl DriverDefault() {
+    if (!g_driverSetting[0]) {
+        strcpy(g_driverSetting, "registry");
+        Logf("renderer: no DRIVER setting - taken from the registry settings\n");
+    } else Logf("renderer: DRIVER is \"%s\"\n", g_driverSetting);
+}
+extern "C" void DriverStub();
+asm(".globl _DriverStub\n"
+    "_DriverStub:\n"
+    "    pushal\n"
+    "    call _DriverDefault\n"
+    "    popal\n"
+    "    mov $0x657A38, %edi\n"
+    "    ret\n");
+static void WriteCall(DWORD at, void* to) {
+    BYTE c[5] = { 0xE8 };
+    *(DWORD*)(c + 1) = (DWORD)to - (at + 5);
+    WriteMem(at, c, 5);
 }
 
 // ---- diagnostics -------------------------------------------------------------
@@ -342,7 +386,11 @@ static void Init() {
         Logf("portableInstall: working folder %s; install.txt read by the mod\n", g_dir);
     }
     if (g_cfg.portableRegistry) {
-        if (HookRegistry()) Logf("portableRegistry: the game's settings key is PUFrameFix.ini [Registry]\n");
+        if (HookRegistry()) {
+            Logf("portableRegistry: the game's settings key is PUFrameFix.ini [Registry]\n");
+            if (Matches(kDriverCopy, kDriverCopyBytes, sizeof kDriverCopyBytes)) WriteCall(kDriverCopy, (void*)&DriverStub);
+            else Logf("renderer: 0x%06lX isn't as expected - DRIVER left as it is\n", (unsigned long)kDriverCopy);
+        }
     }
 }
 
