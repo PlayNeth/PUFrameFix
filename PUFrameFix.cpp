@@ -238,8 +238,11 @@ static LONG WINAPI HkRegQueryValueExA(HKEY k, LPCSTR name, LPDWORD res, LPDWORD 
     if (k != kFakeKey) return o_RegQueryValueExA(k, name, res, type, data, size);
     if (!name) return ERROR_FILE_NOT_FOUND;
     char v[300];
-    if (!IniValue(name, v, sizeof v) && !(FromWindowsRegistry(name) && IniValue(name, v, sizeof v)))
+    if (!IniValue(name, v, sizeof v) && !(FromWindowsRegistry(name) && IniValue(name, v, sizeof v))) {
+        Logf("registry: %s - not set yet\n", name);
         return ERROR_FILE_NOT_FOUND;
+    }
+    Logf("registry: %s = %s\n", name, v);
     DWORD t, n; BYTE out[300];
     if (!_strnicmp(v, "dword:", 6)) { t = REG_DWORD; *(DWORD*)out = strtoul(v + 6, nullptr, 0); n = 4; }
     else { t = REG_SZ; n = (DWORD)strlen(v) + 1; memcpy(out, v, n); }
@@ -255,6 +258,8 @@ static LONG WINAPI HkRegSetValueExA(HKEY k, LPCSTR name, DWORD res, DWORD type, 
     if (!name || !data) return ERROR_INVALID_PARAMETER;
     if (type != REG_SZ && type != REG_DWORD) return ERROR_INVALID_PARAMETER;
     IniStore(name, type, data, size);
+    if (type == REG_DWORD) Logf("registry: %s set to %lu\n", name, (unsigned long)*(const DWORD*)data);
+    else Logf("registry: %s set to \"%.*s\"\n", name, (int)size, (const char*)data);
     return ERROR_SUCCESS;
 }
 
@@ -285,6 +290,30 @@ static bool HookRegistry() {
     return true;
 }
 
+// ---- diagnostics -------------------------------------------------------------
+// Test builds: the first exceptions the game raises are logged with where they
+// happened (first chance, so ones the game handles itself show up too).
+static LONG CALLBACK LogException(EXCEPTION_POINTERS* ep) {
+    static volatile LONG count = 0;
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code == 0x406D1388 || code == DBG_PRINTEXCEPTION_C) return EXCEPTION_CONTINUE_SEARCH;   // thread names, debug output
+    if (InterlockedIncrement(&count) > 8) return EXCEPTION_CONTINUE_SEARCH;
+    CONTEXT* c = ep->ContextRecord;
+    Logf("exception %08lX at 0x%08lX", (unsigned long)code, (unsigned long)c->Eip);
+    if (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
+        Logf(" (%s 0x%08lX)", ep->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
+             (unsigned long)ep->ExceptionRecord->ExceptionInformation[1]);
+    Logf("\n  eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX ebp %08lX esp %08lX\n",
+         c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Ebp, c->Esp);
+    if (!IsBadReadPtr((void*)c->Esp, 64)) {
+        const DWORD* st = (const DWORD*)c->Esp;
+        Logf("  stack:");
+        for (int i = 0; i < 16; i++) Logf(" %08lX", (unsigned long)st[i]);
+        Logf("\n");
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 // ---- startup ---------------------------------------------------------------
 static bool IsSupportedExe() {
     BYTE* base = (BYTE*)GetModuleHandleA(nullptr);
@@ -303,6 +332,7 @@ static void Init() {
         g_log = fopen(lp, "w");
     }
     Logf("PUFrameFix 0.1.0\n");
+    if (g_log) AddVectoredExceptionHandler(1, LogException);
     if (!IsSupportedExe()) { Logf("not the supported exe (3.50, timestamp 0x393C2E8F): nothing done\n"); return; }
     g_cfg.portableInstall = IniInt("portableInstall", 1);
     g_cfg.portableRegistry = IniInt("portableRegistry", 1);
