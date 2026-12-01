@@ -439,6 +439,33 @@ typedef void (WINAPI *TIdx)(int, void*, const DWORD*);
 static TV1 o_Point; static TV2 o_Line, o_Sprite; static TV3 o_Tri; static TV4 o_Quad;
 static TIdx o_Strip, o_Fan, o_TriM, o_QuadM, o_LStrip, o_LineM, o_PointM, o_SpriteM;
 
+// Test builds: every call site that draws through the wrappers is counted,
+// with one of its vertices, and listed in the log at exit (to tell the HUD's
+// draws from the rest).
+struct Site { DWORD ret; const char* kind; unsigned n; DWORD first, last; float v[6]; };
+static Site g_sites[512]; static int g_nSites = 0;
+static void Census(DWORD ret, const char* kind, const void* vtx) {
+    for (int i = 0; i < g_nSites; i++)
+        if (g_sites[i].ret == ret && g_sites[i].kind == kind) { g_sites[i].n++; g_sites[i].last = GetTickCount(); return; }
+    if (g_nSites >= 512) return;
+    Site& t = g_sites[g_nSites++];
+    t.ret = ret; t.kind = kind; t.n = 1; t.first = t.last = GetTickCount();
+    if (vtx && !IsBadReadPtr(vtx, 32)) {
+        const float* f = (const float*)vtx;
+        t.v[0] = f[0]; t.v[1] = f[1]; t.v[2] = f[2]; t.v[3] = f[3]; t.v[4] = f[6]; t.v[5] = f[7];
+    }
+}
+static void DumpCensus() {
+    if (!g_nSites) return;
+    DWORD t0 = g_sites[0].first;
+    Logf("draw call sites (caller, call, count, first/last ms, one vertex x y z rhw u v):\n");
+    for (int i = 0; i < g_nSites; i++) {
+        const Site& t = g_sites[i];
+        Logf("  0x%06lX %-12s %8u %7lu %7lu  %.2f %.2f %.4f %.4f  %.5f %.5f\n", (unsigned long)t.ret, t.kind, t.n,
+             (unsigned long)(t.first - t0), (unsigned long)(t.last - t0), t.v[0], t.v[1], t.v[2], t.v[3], t.v[4], t.v[5]);
+    }
+}
+#define CENSUS(kind, vtx) Census((DWORD)__builtin_return_address(0), kind, vtx)
 static inline int Stride() {
     int s = g_vtxStride ? *g_vtxStride : 32;
     return s == 32 || s == 40 ? s : 32;
@@ -452,13 +479,14 @@ static BYTE* VB(size_t n) {
 // shifted copies of single vertices, one after another
 struct Singles { BYTE b[4][40]; };
 static void* One(Singles& s, int i, const void* v, int size) { memcpy(s.b[i], v, size); Shift(s.b[i]); return s.b[i]; }
-static void WINAPI WPoint(void* a) { Singles s; int z = Stride(); o_Point(One(s, 0, a, z)); }
-static void WINAPI WLine(void* a, void* b) { Singles s; int z = Stride(); o_Line(One(s, 0, a, z), One(s, 1, b, z)); }
-static void WINAPI WTri(void* a, void* b, void* c) { Singles s; int z = Stride(); o_Tri(One(s, 0, a, z), One(s, 1, b, z), One(s, 2, c, z)); }
+static void WINAPI WPoint(void* a) { CENSUS("point", a); Singles s; int z = Stride(); o_Point(One(s, 0, a, z)); }
+static void WINAPI WLine(void* a, void* b) { CENSUS("line", a); Singles s; int z = Stride(); o_Line(One(s, 0, a, z), One(s, 1, b, z)); }
+static void WINAPI WTri(void* a, void* b, void* c) { CENSUS("tri", a); Singles s; int z = Stride(); o_Tri(One(s, 0, a, z), One(s, 1, b, z), One(s, 2, c, z)); }
 static void WINAPI WQuad(void* a, void* b, void* c, void* d) {
+    CENSUS("quad", a);
     Singles s; int z = Stride(); o_Quad(One(s, 0, a, z), One(s, 1, b, z), One(s, 2, c, z), One(s, 3, d, z));
 }
-static void WINAPI WSprite(void* a, void* b) { Singles s; o_Sprite(One(s, 0, a, 32), One(s, 1, b, 32)); }
+static void WINAPI WSprite(void* a, void* b) { CENSUS("sprite", a); Singles s; o_Sprite(One(s, 0, a, 32), One(s, 1, b, 32)); }
 // The vertices an indexed call uses (up to the highest index) are copied
 // shifted; the indices are passed as they are.
 static void IdxCall(TIdx f, int n, void* v, const DWORD* idx, int nIdx, int stride) {
@@ -473,14 +501,14 @@ static void IdxCall(TIdx f, int n, void* v, const DWORD* idx, int nIdx, int stri
     for (DWORD i = 0; i <= hi; i++) Shift(b + (size_t)i * stride);
     f(n, b, idx);
 }
-static void WINAPI WStrip(int n, void* v, const DWORD* i)  { IdxCall(o_Strip, n, v, i, n + 2, Stride()); }
-static void WINAPI WFan(int n, void* v, const DWORD* i)    { IdxCall(o_Fan, n, v, i, n + 2, Stride()); }
-static void WINAPI WTriM(int n, void* v, const DWORD* i)   { IdxCall(o_TriM, n, v, i, n * 3, Stride()); }
-static void WINAPI WQuadM(int n, void* v, const DWORD* i)  { IdxCall(o_QuadM, n, v, i, n * 4, Stride()); }
-static void WINAPI WLStrip(int n, void* v, const DWORD* i) { IdxCall(o_LStrip, n, v, i, n + 1, Stride()); }
-static void WINAPI WLineM(int n, void* v, const DWORD* i)  { IdxCall(o_LineM, n, v, i, n * 2, Stride()); }
-static void WINAPI WPointM(int n, void* v, const DWORD* i) { IdxCall(o_PointM, n, v, i, n, Stride()); }
-static void WINAPI WSpriteM(int n, void* v, const DWORD* i){ IdxCall(o_SpriteM, n, v, i, n * 2, 32); }
+static void WINAPI WStrip(int n, void* v, const DWORD* i)  { CENSUS("tristrip", v); IdxCall(o_Strip, n, v, i, n + 2, Stride()); }
+static void WINAPI WFan(int n, void* v, const DWORD* i)    { CENSUS("trifan", v); IdxCall(o_Fan, n, v, i, n + 2, Stride()); }
+static void WINAPI WTriM(int n, void* v, const DWORD* i)   { CENSUS("trimesh", v); IdxCall(o_TriM, n, v, i, n * 3, Stride()); }
+static void WINAPI WQuadM(int n, void* v, const DWORD* i)  { CENSUS("quadmesh", v); IdxCall(o_QuadM, n, v, i, n * 4, Stride()); }
+static void WINAPI WLStrip(int n, void* v, const DWORD* i) { CENSUS("linestrip", v); IdxCall(o_LStrip, n, v, i, n + 1, Stride()); }
+static void WINAPI WLineM(int n, void* v, const DWORD* i)  { CENSUS("linemesh", v); IdxCall(o_LineM, n, v, i, n * 2, Stride()); }
+static void WINAPI WPointM(int n, void* v, const DWORD* i) { CENSUS("pointmesh", v); IdxCall(o_PointM, n, v, i, n, Stride()); }
+static void WINAPI WSpriteM(int n, void* v, const DWORD* i){ CENSUS("spritemesh", v); IdxCall(o_SpriteM, n, v, i, n * 2, 32); }
 
 typedef FARPROC (WINAPI *TGetProcAddress)(HMODULE, LPCSTR);
 static TGetProcAddress o_GetProcAddress;
@@ -570,6 +598,7 @@ typedef int  (WINAPI *TMessageBoxA)(HWND, LPCSTR, LPCSTR, UINT);
 static TExitProcess o_ExitProcess; static TTerminateProcess o_TerminateProcess;
 static TOutputDebugStringA o_OutputDebugStringA; static TMessageBoxA o_MessageBoxA;
 static VOID WINAPI HkExitProcess(UINT code) {
+    DumpCensus();
     Logf("ExitProcess(%u) called from 0x%08lX\n", code, (unsigned long)__builtin_return_address(0));
     o_ExitProcess(code);
 }
