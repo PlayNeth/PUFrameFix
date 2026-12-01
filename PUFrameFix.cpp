@@ -360,9 +360,13 @@ static void WriteCall(DWORD at, void* to) {
 static const DWORD kCpuMeasure = 0x555FA0;
 static const BYTE  kCpuMeasureBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x38, 0x53, 0x56 };
 static const unsigned long long kCpuCap = 2000000000ULL;
+// The game measures again every time it rechecks the hardware (several
+// times a session), so the first result is kept.
 static int __cdecl MeasureCpu() {
+    static int cached = 0;
+    if (cached) return cached;
     LARGE_INTEGER f, a, b;
-    if (!QueryPerformanceFrequency(&f) || f.QuadPart <= 0) return (int)kCpuCap;
+    if (!QueryPerformanceFrequency(&f) || f.QuadPart <= 0) return cached = (int)kCpuCap;
     HANDLE th = GetCurrentThread();
     DWORD_PTR old = SetThreadAffinityMask(th, 1);   // one core's TSC
     QueryPerformanceCounter(&a);
@@ -375,7 +379,8 @@ static int __cdecl MeasureCpu() {
     unsigned long long hz = secs > 0 ? (unsigned long long)((double)(t1 - t0) / secs) : kCpuCap;
     unsigned long long reported = hz > kCpuCap ? kCpuCap : hz;
     Logf("hardware: CPU %llu MHz, reported to the game as %llu MHz\n", hz / 1000000, reported / 1000000);
-    return (int)reported;
+    cached = (int)reported;
+    return cached;
 }
 
 typedef VOID (WINAPI *TGlobalMemoryStatus)(LPMEMORYSTATUS);
