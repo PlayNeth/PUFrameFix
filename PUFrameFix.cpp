@@ -42,6 +42,7 @@ struct Config {
     int portableRegistry = 1;
     int logToFile = 1;
     int audioRate = 44100;
+    int alternatePixelCenter = 1;
 } g_cfg;
 
 static void Logf(const char* fmt, ...) {
@@ -362,6 +363,121 @@ static void SetAudioRate() {
     Logf("audio: mixing at %d Hz (the game's default is 22050)\n", r);
 }
 
+// ---- alternatePixelCenter --------------------------------------------------------
+// Direct3D takes a pixel's centre to be at whole coordinates, where the game's
+// 2D pictures are laid out for pixels that start there, so they come out
+// blurred and a texel off. Every vertex on its way to the Direct3D driver
+// (dx7z.dll, the 3.50 one: PE timestamp 951969132) is moved half a pixel up
+// and left. The draw calls are wrapped when the game looks them up
+// (GetProcAddress, from THRASH_opendll 0x575033). The driver's calls:
+//  - drawpoint(v), drawline(a, b), drawtri(a, b, c), drawquad(a, b, c, d),
+//    drawsprite(a, b): pointers to single vertices;
+//  - the @12 strips and meshes (count, vertices, indices): 32-bit indices
+//    into the vertex array, count+2 of them for a strip or fan, count+1 for a
+//    line strip, 3/4/2/1 per triangle/quad/line/point, 2 per sprite.
+// A vertex is [0x6001810C] bytes in the driver (32, or 40 with two texture
+// coordinates; sprites always 32), x and y its first two floats. The game's
+// own vertices are never changed: shifted copies are passed instead.
+static const DWORD kDx7zTimestamp = 951969132;
+static const DWORD kDx7zStrideRva = 0x1810C;
+static volatile int* g_vtxStride = nullptr;       // the driver's current vertex size
+static bool g_apc = false;
+typedef void (WINAPI *TV1)(void*);
+typedef void (WINAPI *TV2)(void*, void*);
+typedef void (WINAPI *TV3)(void*, void*, void*);
+typedef void (WINAPI *TV4)(void*, void*, void*, void*);
+typedef void (WINAPI *TIdx)(int, void*, const DWORD*);
+static TV1 o_Point; static TV2 o_Line, o_Sprite; static TV3 o_Tri; static TV4 o_Quad;
+static TIdx o_Strip, o_Fan, o_TriM, o_QuadM, o_LStrip, o_LineM, o_PointM, o_SpriteM;
+
+static inline int Stride() {
+    int s = g_vtxStride ? *g_vtxStride : 32;
+    return s == 32 || s == 40 ? s : 32;
+}
+static inline void Shift(BYTE* v) { ((float*)v)[0] -= 0.5f; ((float*)v)[1] -= 0.5f; }
+static BYTE* g_vb = nullptr; static size_t g_vbCap = 0;
+static BYTE* VB(size_t n) {
+    if (n > g_vbCap) { free(g_vb); g_vbCap = n + 0x10000; g_vb = (BYTE*)malloc(g_vbCap); if (!g_vb) g_vbCap = 0; }
+    return g_vb;
+}
+// shifted copies of single vertices, one after another
+struct Singles { BYTE b[4][40]; };
+static void* One(Singles& s, int i, const void* v, int size) { memcpy(s.b[i], v, size); Shift(s.b[i]); return s.b[i]; }
+static void WINAPI WPoint(void* a) { Singles s; int z = Stride(); o_Point(One(s, 0, a, z)); }
+static void WINAPI WLine(void* a, void* b) { Singles s; int z = Stride(); o_Line(One(s, 0, a, z), One(s, 1, b, z)); }
+static void WINAPI WTri(void* a, void* b, void* c) { Singles s; int z = Stride(); o_Tri(One(s, 0, a, z), One(s, 1, b, z), One(s, 2, c, z)); }
+static void WINAPI WQuad(void* a, void* b, void* c, void* d) {
+    Singles s; int z = Stride(); o_Quad(One(s, 0, a, z), One(s, 1, b, z), One(s, 2, c, z), One(s, 3, d, z));
+}
+static void WINAPI WSprite(void* a, void* b) { Singles s; o_Sprite(One(s, 0, a, 32), One(s, 1, b, 32)); }
+// The vertices an indexed call uses (up to the highest index) are copied
+// shifted; the indices are passed as they are.
+static void IdxCall(TIdx f, int n, void* v, const DWORD* idx, int nIdx, int stride) {
+    if (n <= 0 || !v || !idx || nIdx <= 0) return f(n, v, idx);
+    DWORD hi = 0;
+    for (int i = 0; i < nIdx; i++) if (idx[i] > hi) hi = idx[i];
+    if (hi > 0x100000) return f(n, v, idx);       // not a plausible vertex count
+    size_t bytes = (size_t)(hi + 1) * stride;
+    BYTE* b = VB(bytes);
+    if (!b) return f(n, v, idx);
+    memcpy(b, v, bytes);
+    for (DWORD i = 0; i <= hi; i++) Shift(b + (size_t)i * stride);
+    f(n, b, idx);
+}
+static void WINAPI WStrip(int n, void* v, const DWORD* i)  { IdxCall(o_Strip, n, v, i, n + 2, Stride()); }
+static void WINAPI WFan(int n, void* v, const DWORD* i)    { IdxCall(o_Fan, n, v, i, n + 2, Stride()); }
+static void WINAPI WTriM(int n, void* v, const DWORD* i)   { IdxCall(o_TriM, n, v, i, n * 3, Stride()); }
+static void WINAPI WQuadM(int n, void* v, const DWORD* i)  { IdxCall(o_QuadM, n, v, i, n * 4, Stride()); }
+static void WINAPI WLStrip(int n, void* v, const DWORD* i) { IdxCall(o_LStrip, n, v, i, n + 1, Stride()); }
+static void WINAPI WLineM(int n, void* v, const DWORD* i)  { IdxCall(o_LineM, n, v, i, n * 2, Stride()); }
+static void WINAPI WPointM(int n, void* v, const DWORD* i) { IdxCall(o_PointM, n, v, i, n, Stride()); }
+static void WINAPI WSpriteM(int n, void* v, const DWORD* i){ IdxCall(o_SpriteM, n, v, i, n * 2, 32); }
+
+typedef FARPROC (WINAPI *TGetProcAddress)(HMODULE, LPCSTR);
+static TGetProcAddress o_GetProcAddress;
+static HMODULE g_thrashMod = nullptr;
+static FARPROC WINAPI HkGetProcAddress(HMODULE m, LPCSTR name) {
+    FARPROC p = o_GetProcAddress(m, name);
+    if (!p || !name || !HIWORD((DWORD)name) || strncmp(name, "_THRASH_", 8)) return p;
+    if (m != g_thrashMod) {
+        g_thrashMod = m;
+        char fn[MAX_PATH] = {}; GetModuleFileNameA(m, fn, MAX_PATH);
+        IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)((BYTE*)m + ((IMAGE_DOS_HEADER*)m)->e_lfanew);
+        g_apc = g_cfg.alternatePixelCenter && nt->FileHeader.TimeDateStamp == kDx7zTimestamp;
+        g_vtxStride = g_apc ? (volatile int*)((BYTE*)m + kDx7zStrideRva) : nullptr;
+        Logf("renderer driver: %s\n", fn);
+        if (g_cfg.alternatePixelCenter)
+            Logf("pixel centre: %s\n", g_apc ? "every vertex moved by (-0.5, -0.5)"
+                                              : "left as it is (the 3.50 dx7z.dll only)");
+    }
+    if (!g_apc) return p;
+    struct W { const char* n; void** real; void* wr; };
+    static const W kW[] = {
+        { "_THRASH_drawpoint@4", (void**)&o_Point, (void*)&WPoint },
+        { "_THRASH_drawline@8", (void**)&o_Line, (void*)&WLine },
+        { "_THRASH_drawtri@12", (void**)&o_Tri, (void*)&WTri },
+        { "_THRASH_drawquad@16", (void**)&o_Quad, (void*)&WQuad },
+        { "_THRASH_drawsprite@8", (void**)&o_Sprite, (void*)&WSprite },
+        { "_THRASH_drawtristrip@12", (void**)&o_Strip, (void*)&WStrip },
+        { "_THRASH_drawtrifan@12", (void**)&o_Fan, (void*)&WFan },
+        { "_THRASH_drawtrimesh@12", (void**)&o_TriM, (void*)&WTriM },
+        { "_THRASH_drawquadmesh@12", (void**)&o_QuadM, (void*)&WQuadM },
+        { "_THRASH_drawlinestrip@12", (void**)&o_LStrip, (void*)&WLStrip },
+        { "_THRASH_drawlinemesh@12", (void**)&o_LineM, (void*)&WLineM },
+        { "_THRASH_drawpointmesh@12", (void**)&o_PointM, (void*)&WPointM },
+        { "_THRASH_drawspritemesh@12", (void**)&o_SpriteM, (void*)&WSpriteM },
+    };
+    for (const W& w : kW) if (!strcmp(name, w.n)) { *w.real = (void*)p; return (FARPROC)w.wr; }
+    return p;
+}
+static void HookGetProcAddress() {
+    const DWORD slot = 0x5B205C;                   // the exe's GetProcAddress import
+    if (IsBadReadPtr((void*)slot, 4) || !*(void**)slot) { Logf("pixel centre: GetProcAddress import not found\n"); return; }
+    o_GetProcAddress = *(TGetProcAddress*)slot;
+    void* h = (void*)&HkGetProcAddress;
+    WriteMem(slot, &h, 4);
+}
+
 // ---- diagnostics -------------------------------------------------------------
 // Test builds: the first exceptions the game raises are logged with where they
 // happened (first chance, so ones the game handles itself show up too).
@@ -464,6 +580,8 @@ static void Init() {
     g_cfg.portableInstall = IniInt("portableInstall", 1);
     g_cfg.audioRate = IniInt("audioRate", 44100);
     SetAudioRate();
+    g_cfg.alternatePixelCenter = IniInt("alternatePixelCenter", 1);
+    if (g_cfg.alternatePixelCenter) HookGetProcAddress();
     g_cfg.portableRegistry = IniInt("portableRegistry", 1);
     if (g_cfg.portableInstall) {
         SetCurrentDirectoryA(g_dir);
