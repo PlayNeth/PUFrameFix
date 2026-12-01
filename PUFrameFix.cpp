@@ -661,7 +661,10 @@ static void Init() {
     g_cfg.fixHardwareDetection = IniInt("fixHardwareDetection", 1);
     if (g_cfg.fixHardwareDetection) FixHardwareDetection();
     g_cfg.alternatePixelCenter = IniInt("alternatePixelCenter", 1);
-    if (g_cfg.alternatePixelCenter) { HookGetProcAddress(); HookRaceFrame(); }
+    if (g_cfg.alternatePixelCenter) {
+        HookGetProcAddress();
+        if (IniInt("unshiftedRaceFrames", 0)) HookRaceFrame();   // test switch: race frames left as they are
+    }
     g_cfg.portableRegistry = IniInt("portableRegistry", 1);
     if (g_cfg.portableInstall) {
         SetCurrentDirectoryA(g_dir);
