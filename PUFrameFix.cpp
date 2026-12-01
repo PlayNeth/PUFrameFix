@@ -30,6 +30,7 @@
 #include <cstring>
 #include <cstdarg>
 #include <cstdlib>
+#include "src/fetxt.h"
 
 // ---- config, log -----------------------------------------------------------
 static char g_dir[MAX_PATH];      // the game's folder, with a closing backslash
@@ -147,6 +148,23 @@ static void __cdecl InstallLoad() {
         p = next;
     }
     Logf("install: %d lines\n", count);
+}
+
+// fe.txt: the game's startup settings (FE, the front end on; DRIVER, the
+// renderer; GAMMACORRECTION, the controls...), read from the game's folder
+// (0x4B6660 -> 0x4B5EE0) and written back as fe_out.txt. With none, every
+// setting is 0 or empty: no menus (the game goes straight to a race on an
+// unnamed track), no renderer, gamma 0. A missing one is written from the full
+// install's, once, like the installer would.
+static void EnsureFeTxt() {
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%sfe.txt", g_dir);
+    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) { Logf("fe.txt: %s\n", path); return; }
+    FILE* f = fopen(path, "wb");
+    if (!f) { Logf("fe.txt: none in %s, and it couldn't be written\n", g_dir); return; }
+    size_t n = fwrite(kDefaultFeTxt, 1, sizeof kDefaultFeTxt, f);
+    fclose(f);
+    Logf("fe.txt: none in %s - the full install's written (%u bytes)\n", g_dir, (unsigned)n);
 }
 
 // ---- registry --------------------------------------------------------------
@@ -426,6 +444,7 @@ static void Init() {
     if (g_cfg.portableInstall) {
         SetCurrentDirectoryA(g_dir);
         WriteJmp(kInstallLoad, (void*)&InstallLoad);
+        EnsureFeTxt();
         Logf("portableInstall: working folder %s; install.txt read by the mod\n", g_dir);
     }
     if (g_cfg.portableRegistry) {
