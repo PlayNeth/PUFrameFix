@@ -369,39 +369,26 @@ static int __cdecl HkSndConfig(BYTE* cfg) {
     } else Logf("audio: quality %d, mixing at %u Hz\n", q, rate);
     return o_SndConfig(cfg);
 }
-// At startup AUDIOQUALITY is low; a profile's own setting only replaces it
-// when a save is loaded. The first configuration (0x4A66B0 reads the setting
-// at 0x4A66B5: mov esi, [0x657C98]) uses bootAudioQuality instead, and the
-// setting is made that too, so the options show what's playing.
-static volatile int g_sndConfigs = 0;
-extern "C" int __cdecl BootQuality() {
-    int q = *(int*)0x657C98;
-    if (g_sndConfigs++ == 0 && g_cfg.bootAudioQuality >= 0 && g_cfg.bootAudioQuality <= 2 && q < 3) {
-        Logf("audio: startup quality %d made %d\n", q, g_cfg.bootAudioQuality);
-        q = g_cfg.bootAudioQuality;
-        *(int*)0x657C98 = q;
+// The game starts with AUDIOQUALITY high, but the front end applies its own
+// options right away (0x4E4820: Audio.3D and Audio.Quality from its data, to
+// 0x4A6A00 at 0x4E48B4), and with no save loaded yet its Audio.Quality is
+// low. Loading a save applies the profile's choice the same way. The first
+// time the front end applies them, the quality is bootAudioQuality instead.
+typedef int (__cdecl *TSndOptions)(int, int, int, int, int);
+static const TSndOptions o_SndOptions = (TSndOptions)0x4A6A00;
+static volatile int g_sndOptionCalls = 0;
+static int __cdecl HkSndOptions(int a, int audio3d, int quality, int d, int e) {
+    if (g_sndOptionCalls++ == 0 && quality >= 0 && quality <= 2 && quality != g_cfg.bootAudioQuality) {
+        Logf("audio: the front end's startup quality %d made %d\n", quality, g_cfg.bootAudioQuality);
+        quality = g_cfg.bootAudioQuality;
     }
-    return q;
+    return o_SndOptions(a, audio3d, quality, d, e);
 }
-extern "C" void QualityStub();
-asm(".globl _QualityStub\n"
-    "_QualityStub:\n"
-    "    pushl %eax\n"
-    "    pushl %ecx\n"
-    "    pushl %edx\n"
-    "    call _BootQuality\n"
-    "    movl %eax, %esi\n"
-    "    popl %edx\n"
-    "    popl %ecx\n"
-    "    popl %eax\n"
-    "    ret\n");
 static void SetAudioSettings() {
-    static const BYTE kQualityRead[] = { 0x8B, 0x35, 0x98, 0x7C, 0x65, 0x00 };
-    if (g_cfg.bootAudioQuality >= 0) {
-        if (Matches(0x4A66B5, kQualityRead, sizeof kQualityRead)) {
-            WriteCall(0x4A66B5, (void*)&QualityStub);
-            BYTE nop = 0x90; WriteMem(0x4A66BA, &nop, 1);
-        } else Logf("audio: 0x4A66B5 isn't as expected - startup quality left as it is\n");
+    static const BYTE kOptionsCall[] = { 0xE8, 0x47, 0x21, 0xFC, 0xFF };
+    if (g_cfg.bootAudioQuality >= 0 && g_cfg.bootAudioQuality <= 2) {
+        if (Matches(0x4E48B4, kOptionsCall, sizeof kOptionsCall)) WriteCall(0x4E48B4, (void*)&HkSndOptions);
+        else Logf("audio: 0x4E48B4 isn't as expected - startup quality left as it is\n");
     }
     int r = g_cfg.audioRate;
     if (r <= 0) return;
