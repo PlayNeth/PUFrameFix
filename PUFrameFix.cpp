@@ -26,7 +26,6 @@
 //    there is taken from the Windows registry once if it has it, otherwise
 //    the game writes its default, which lands in the ini.
 #include <windows.h>
-#include <intrin.h>
 #include <cstdio>
 #include <cstring>
 #include <cstdarg>
@@ -440,59 +439,12 @@ typedef void (WINAPI *TIdx)(int, void*, const DWORD*);
 static TV1 o_Point; static TV2 o_Line, o_Sprite; static TV3 o_Tri; static TV4 o_Quad;
 static TIdx o_Strip, o_Fan, o_TriM, o_QuadM, o_LStrip, o_LineM, o_PointM, o_SpriteM;
 
-// Test builds: every call site that draws through the wrappers is counted,
-// with one of its vertices, and listed in the log at exit (to tell the HUD's
-// draws from the rest).
-struct Site { DWORD ret, up[4]; const char* kind; unsigned n; DWORD first, last; float v[6]; };
-static Site g_sites[512]; static int g_nSites = 0;
-// The game's return addresses further up the stack (values in its code that
-// follow a call instruction), to tell apart the callers of a shared helper.
-static int StackCallers(const DWORD* sp, DWORD* out, int max) {
-    int n = 0;
-    const DWORD* top = (const DWORD*)__readfsdword(4);   // the thread's stack base
-    for (int i = 0; i < 96 && n < max && sp + i < top; i++) {
-        DWORD a = sp[i];
-        if (a < 0x401006 || a >= 0x5B0000) continue;
-        const BYTE* c = (const BYTE*)a;
-        if (c[-5] == 0xE8 || (c[-6] == 0xFF && c[-5] == 0x15) || (c[-2] == 0xFF && (c[-1] & 0xF8) == 0xD0) ||
-            (c[-3] == 0xFF && (c[-2] & 0x38) == 0x10)) out[n++] = a;
-    }
-    return n;
-}
-static void Census(DWORD ret, const char* kind, const void* vtx, const DWORD* sp) {
-    DWORD up[4] = {};
-    StackCallers(sp, up, 4);
-    for (int i = 0; i < g_nSites; i++) {
-        Site& t = g_sites[i];
-        if (t.ret == ret && t.kind == kind && !memcmp(t.up, up, sizeof up)) { t.n++; t.last = GetTickCount(); return; }
-    }
-    if (g_nSites >= 512) return;
-    Site& t = g_sites[g_nSites++];
-    t.ret = ret; t.kind = kind; t.n = 1; t.first = t.last = GetTickCount();
-    memcpy(t.up, up, sizeof up);
-    if (vtx && !IsBadReadPtr(vtx, 32)) {
-        const float* f = (const float*)vtx;
-        t.v[0] = f[0]; t.v[1] = f[1]; t.v[2] = f[2]; t.v[3] = f[3]; t.v[4] = f[6]; t.v[5] = f[7];
-    }
-}
-static void DumpCensus() {
-    if (!g_nSites) return;
-    DWORD t0 = g_sites[0].first;
-    Logf("draw call sites (caller, callers above it, call, count, first/last ms, one vertex x y z rhw u v):\n");
-    for (int i = 0; i < g_nSites; i++) {
-        const Site& t = g_sites[i];
-        Logf("  0x%06lX [%06lX %06lX %06lX %06lX] %-10s %8u %7lu %7lu  %.2f %.2f %.4f %.4f  %.5f %.5f\n",
-             (unsigned long)t.ret, (unsigned long)t.up[0], (unsigned long)t.up[1], (unsigned long)t.up[2], (unsigned long)t.up[3],
-             t.kind, t.n, (unsigned long)(t.first - t0), (unsigned long)(t.last - t0),
-             t.v[0], t.v[1], t.v[2], t.v[3], t.v[4], t.v[5]);
-    }
-}
-#define CENSUS(kind, vtx) Census((DWORD)__builtin_return_address(0), kind, vtx, (const DWORD*)__builtin_frame_address(0) + 2)
 static inline int Stride() {
     int s = g_vtxStride ? *g_vtxStride : 32;
     return s == 32 || s == 40 ? s : 32;
 }
-static inline void Shift(BYTE* v) { ((float*)v)[0] -= 0.5f; ((float*)v)[1] -= 0.5f; }
+static int g_noShift = 0;                        // > 0 while the HUD is drawn
+static inline void Shift(BYTE* v) { if (!g_noShift) { ((float*)v)[0] -= 0.5f; ((float*)v)[1] -= 0.5f; } }
 static BYTE* g_vb = nullptr; static size_t g_vbCap = 0;
 static BYTE* VB(size_t n) {
     if (n > g_vbCap) { free(g_vb); g_vbCap = n + 0x10000; g_vb = (BYTE*)malloc(g_vbCap); if (!g_vb) g_vbCap = 0; }
@@ -501,18 +453,17 @@ static BYTE* VB(size_t n) {
 // shifted copies of single vertices, one after another
 struct Singles { BYTE b[4][40]; };
 static void* One(Singles& s, int i, const void* v, int size) { memcpy(s.b[i], v, size); Shift(s.b[i]); return s.b[i]; }
-static void WINAPI WPoint(void* a) { CENSUS("point", a); Singles s; int z = Stride(); o_Point(One(s, 0, a, z)); }
-static void WINAPI WLine(void* a, void* b) { CENSUS("line", a); Singles s; int z = Stride(); o_Line(One(s, 0, a, z), One(s, 1, b, z)); }
-static void WINAPI WTri(void* a, void* b, void* c) { CENSUS("tri", a); Singles s; int z = Stride(); o_Tri(One(s, 0, a, z), One(s, 1, b, z), One(s, 2, c, z)); }
+static void WINAPI WPoint(void* a) { Singles s; int z = Stride(); o_Point(One(s, 0, a, z)); }
+static void WINAPI WLine(void* a, void* b) { Singles s; int z = Stride(); o_Line(One(s, 0, a, z), One(s, 1, b, z)); }
+static void WINAPI WTri(void* a, void* b, void* c) { Singles s; int z = Stride(); o_Tri(One(s, 0, a, z), One(s, 1, b, z), One(s, 2, c, z)); }
 static void WINAPI WQuad(void* a, void* b, void* c, void* d) {
-    CENSUS("quad", a);
     Singles s; int z = Stride(); o_Quad(One(s, 0, a, z), One(s, 1, b, z), One(s, 2, c, z), One(s, 3, d, z));
 }
-static void WINAPI WSprite(void* a, void* b) { CENSUS("sprite", a); Singles s; o_Sprite(One(s, 0, a, 32), One(s, 1, b, 32)); }
+static void WINAPI WSprite(void* a, void* b) { Singles s; o_Sprite(One(s, 0, a, 32), One(s, 1, b, 32)); }
 // The vertices an indexed call uses (up to the highest index) are copied
 // shifted; the indices are passed as they are.
 static void IdxCall(TIdx f, int n, void* v, const DWORD* idx, int nIdx, int stride) {
-    if (n <= 0 || !v || !idx || nIdx <= 0) return f(n, v, idx);
+    if (g_noShift || n <= 0 || !v || !idx || nIdx <= 0) return f(n, v, idx);
     DWORD hi = 0;
     for (int i = 0; i < nIdx; i++) if (idx[i] > hi) hi = idx[i];
     if (hi > 0x100000) return f(n, v, idx);       // not a plausible vertex count
@@ -523,14 +474,32 @@ static void IdxCall(TIdx f, int n, void* v, const DWORD* idx, int nIdx, int stri
     for (DWORD i = 0; i <= hi; i++) Shift(b + (size_t)i * stride);
     f(n, b, idx);
 }
-static void WINAPI WStrip(int n, void* v, const DWORD* i)  { CENSUS("tristrip", v); IdxCall(o_Strip, n, v, i, n + 2, Stride()); }
-static void WINAPI WFan(int n, void* v, const DWORD* i)    { CENSUS("trifan", v); IdxCall(o_Fan, n, v, i, n + 2, Stride()); }
-static void WINAPI WTriM(int n, void* v, const DWORD* i)   { CENSUS("trimesh", v); IdxCall(o_TriM, n, v, i, n * 3, Stride()); }
-static void WINAPI WQuadM(int n, void* v, const DWORD* i)  { CENSUS("quadmesh", v); IdxCall(o_QuadM, n, v, i, n * 4, Stride()); }
-static void WINAPI WLStrip(int n, void* v, const DWORD* i) { CENSUS("linestrip", v); IdxCall(o_LStrip, n, v, i, n + 1, Stride()); }
-static void WINAPI WLineM(int n, void* v, const DWORD* i)  { CENSUS("linemesh", v); IdxCall(o_LineM, n, v, i, n * 2, Stride()); }
-static void WINAPI WPointM(int n, void* v, const DWORD* i) { CENSUS("pointmesh", v); IdxCall(o_PointM, n, v, i, n, Stride()); }
-static void WINAPI WSpriteM(int n, void* v, const DWORD* i){ CENSUS("spritemesh", v); IdxCall(o_SpriteM, n, v, i, n * 2, 32); }
+static void WINAPI WStrip(int n, void* v, const DWORD* i)  { IdxCall(o_Strip, n, v, i, n + 2, Stride()); }
+static void WINAPI WFan(int n, void* v, const DWORD* i)    { IdxCall(o_Fan, n, v, i, n + 2, Stride()); }
+static void WINAPI WTriM(int n, void* v, const DWORD* i)   { IdxCall(o_TriM, n, v, i, n * 3, Stride()); }
+static void WINAPI WQuadM(int n, void* v, const DWORD* i)  { IdxCall(o_QuadM, n, v, i, n * 4, Stride()); }
+static void WINAPI WLStrip(int n, void* v, const DWORD* i) { IdxCall(o_LStrip, n, v, i, n + 1, Stride()); }
+static void WINAPI WLineM(int n, void* v, const DWORD* i)  { IdxCall(o_LineM, n, v, i, n * 2, Stride()); }
+static void WINAPI WPointM(int n, void* v, const DWORD* i) { IdxCall(o_PointM, n, v, i, n, Stride()); }
+static void WINAPI WSpriteM(int n, void* v, const DWORD* i){ IdxCall(o_SpriteM, n, v, i, n * 2, 32); }
+
+// Not the race HUD: like NFS III's dashboard, its pictures (the tach, the
+// speedometer...) are already laid out for Direct3D's pixel centres, and the
+// move blurs them. The race's frame (0x4689C0) draws the HUD in two passes,
+// 0x425950 (called at 0x468A97) and 0x425810 (at 0x468AAA); while they run,
+// vertices are passed as they are.
+typedef void (__cdecl *THudPass)(int);
+static void __cdecl HudPassA(int a) { g_noShift++; ((THudPass)0x425950)(a); g_noShift--; }
+static void __cdecl HudPassB(int a) { g_noShift++; ((THudPass)0x425810)(a); g_noShift--; }
+static void HookHudPasses() {
+    static const BYTE kA[] = { 0xE8, 0xB4, 0xCE, 0xFB, 0xFF };
+    static const BYTE kB[] = { 0xE8, 0x61, 0xCD, 0xFB, 0xFF };
+    if (Matches(0x468A97, kA, sizeof kA) && Matches(0x468AAA, kB, sizeof kB)) {
+        WriteCall(0x468A97, (void*)&HudPassA);
+        WriteCall(0x468AAA, (void*)&HudPassB);
+        Logf("pixel centre: the race HUD left as it is\n");
+    } else Logf("pixel centre: 0x468A97/0x468AAA aren't as expected - the race HUD is moved too\n");
+}
 
 typedef FARPROC (WINAPI *TGetProcAddress)(HMODULE, LPCSTR);
 static TGetProcAddress o_GetProcAddress;
@@ -620,7 +589,6 @@ typedef int  (WINAPI *TMessageBoxA)(HWND, LPCSTR, LPCSTR, UINT);
 static TExitProcess o_ExitProcess; static TTerminateProcess o_TerminateProcess;
 static TOutputDebugStringA o_OutputDebugStringA; static TMessageBoxA o_MessageBoxA;
 static VOID WINAPI HkExitProcess(UINT code) {
-    DumpCensus();
     Logf("ExitProcess(%u) called from 0x%08lX\n", code, (unsigned long)__builtin_return_address(0));
     o_ExitProcess(code);
 }
@@ -681,7 +649,7 @@ static void Init() {
     g_cfg.fixHardwareDetection = IniInt("fixHardwareDetection", 1);
     if (g_cfg.fixHardwareDetection) FixHardwareDetection();
     g_cfg.alternatePixelCenter = IniInt("alternatePixelCenter", 1);
-    if (g_cfg.alternatePixelCenter) HookGetProcAddress();
+    if (g_cfg.alternatePixelCenter) { HookGetProcAddress(); HookHudPasses(); }
     g_cfg.portableRegistry = IniInt("portableRegistry", 1);
     if (g_cfg.portableInstall) {
         SetCurrentDirectoryA(g_dir);
