@@ -443,8 +443,8 @@ static inline int Stride() {
     int s = g_vtxStride ? *g_vtxStride : 32;
     return s == 32 || s == 40 ? s : 32;
 }
-static int g_noShift = 0;                        // > 0 while the HUD is drawn
-static inline void Shift(BYTE* v) { if (!g_noShift) { ((float*)v)[0] -= 0.5f; ((float*)v)[1] -= 0.5f; } }
+extern "C" volatile int g_raceFrame;              // set while a race frame is drawn
+static inline void Shift(BYTE* v) { if (!g_raceFrame) { ((float*)v)[0] -= 0.5f; ((float*)v)[1] -= 0.5f; } }
 static BYTE* g_vb = nullptr; static size_t g_vbCap = 0;
 static BYTE* VB(size_t n) {
     if (n > g_vbCap) { free(g_vb); g_vbCap = n + 0x10000; g_vb = (BYTE*)malloc(g_vbCap); if (!g_vb) g_vbCap = 0; }
@@ -463,7 +463,7 @@ static void WINAPI WSprite(void* a, void* b) { Singles s; o_Sprite(One(s, 0, a, 
 // The vertices an indexed call uses (up to the highest index) are copied
 // shifted; the indices are passed as they are.
 static void IdxCall(TIdx f, int n, void* v, const DWORD* idx, int nIdx, int stride) {
-    if (g_noShift || n <= 0 || !v || !idx || nIdx <= 0) return f(n, v, idx);
+    if (g_raceFrame || n <= 0 || !v || !idx || nIdx <= 0) return f(n, v, idx);
     DWORD hi = 0;
     for (int i = 0; i < nIdx; i++) if (idx[i] > hi) hi = idx[i];
     if (hi > 0x100000) return f(n, v, idx);       // not a plausible vertex count
@@ -483,22 +483,33 @@ static void WINAPI WLineM(int n, void* v, const DWORD* i)  { IdxCall(o_LineM, n,
 static void WINAPI WPointM(int n, void* v, const DWORD* i) { IdxCall(o_PointM, n, v, i, n, Stride()); }
 static void WINAPI WSpriteM(int n, void* v, const DWORD* i){ IdxCall(o_SpriteM, n, v, i, n * 2, 32); }
 
-// Not the race HUD: like NFS III's dashboard, its pictures (the tach, the
+// Not the race: like NFS III's dashboard, the HUD's pictures (the tach, the
 // speedometer...) are already laid out for Direct3D's pixel centres, and the
-// move blurs them. The race's frame (0x4689C0) draws the HUD in two passes,
-// 0x425950 (called at 0x468A97) and 0x425810 (at 0x468AAA); while they run,
-// vertices are passed as they are.
-typedef void (__cdecl *THudPass)(int);
-static void __cdecl HudPassA(int a) { g_noShift++; ((THudPass)0x425950)(a); g_noShift--; }
-static void __cdecl HudPassB(int a) { g_noShift++; ((THudPass)0x425810)(a); g_noShift--; }
-static void HookHudPasses() {
-    static const BYTE kA[] = { 0xE8, 0xB4, 0xCE, 0xFB, 0xFF };
-    static const BYTE kB[] = { 0xE8, 0x61, 0xCD, 0xFB, 0xFF };
-    if (Matches(0x468A97, kA, sizeof kA) && Matches(0x468AAA, kB, sizeof kB)) {
-        WriteCall(0x468A97, (void*)&HudPassA);
-        WriteCall(0x468AAA, (void*)&HudPassB);
-        Logf("pixel centre: the race HUD left as it is\n");
-    } else Logf("pixel centre: 0x468A97/0x468AAA aren't as expected - the race HUD is moved too\n");
+// move blurs them. The race's 3D scene doesn't go through these calls at all,
+// and its 2D sprites are drawn in batches that can be flushed after the HUD's
+// own passes, so the whole race frame is left as it is: from the start of the
+// race's frame (0x4689C0, a thiscall, called at 0x41532A and 0x415C7A) to the
+// page flip that shows it. The menus, which don't go through 0x4689C0, keep
+// the move.
+extern "C" volatile int g_raceFrame;
+volatile int g_raceFrame = 0;
+extern "C" void RaceFrameStub();
+asm(".globl _RaceFrameStub\n"
+    "_RaceFrameStub:\n"
+    "    movl $1, _g_raceFrame\n"
+    "    movl $0x4689C0, %eax\n"
+    "    jmp *%eax\n");
+typedef void (WINAPI *TFlip)();
+static TFlip o_Flip;
+static void WINAPI WFlip() { o_Flip(); g_raceFrame = 0; }
+static void HookRaceFrame() {
+    static const BYTE kA[] = { 0xE8, 0x91, 0x36, 0x05, 0x00 };
+    static const BYTE kB[] = { 0xE8, 0x41, 0x2D, 0x05, 0x00 };
+    if (Matches(0x41532A, kA, sizeof kA) && Matches(0x415C7A, kB, sizeof kB)) {
+        WriteCall(0x41532A, (void*)&RaceFrameStub);
+        WriteCall(0x415C7A, (void*)&RaceFrameStub);
+        Logf("pixel centre: race frames (the HUD) left as they are\n");
+    } else Logf("pixel centre: 0x41532A/0x415C7A aren't as expected - the race HUD is moved too\n");
 }
 
 typedef FARPROC (WINAPI *TGetProcAddress)(HMODULE, LPCSTR);
@@ -534,6 +545,7 @@ static FARPROC WINAPI HkGetProcAddress(HMODULE m, LPCSTR name) {
         { "_THRASH_drawlinemesh@12", (void**)&o_LineM, (void*)&WLineM },
         { "_THRASH_drawpointmesh@12", (void**)&o_PointM, (void*)&WPointM },
         { "_THRASH_drawspritemesh@12", (void**)&o_SpriteM, (void*)&WSpriteM },
+        { "_THRASH_pageflip@0", (void**)&o_Flip, (void*)&WFlip },
     };
     for (const W& w : kW) if (!strcmp(name, w.n)) { *w.real = (void*)p; return (FARPROC)w.wr; }
     return p;
@@ -649,7 +661,7 @@ static void Init() {
     g_cfg.fixHardwareDetection = IniInt("fixHardwareDetection", 1);
     if (g_cfg.fixHardwareDetection) FixHardwareDetection();
     g_cfg.alternatePixelCenter = IniInt("alternatePixelCenter", 1);
-    if (g_cfg.alternatePixelCenter) { HookGetProcAddress(); HookHudPasses(); }
+    if (g_cfg.alternatePixelCenter) { HookGetProcAddress(); HookRaceFrame(); }
     g_cfg.portableRegistry = IniInt("portableRegistry", 1);
     if (g_cfg.portableInstall) {
         SetCurrentDirectoryA(g_dir);
