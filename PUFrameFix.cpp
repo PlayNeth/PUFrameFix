@@ -41,7 +41,7 @@ struct Config {
     int portableInstall = 1;
     int portableRegistry = 1;
     int logToFile = 1;
-    int defaultAudioQuality = 0;    // 0 high, 1 medium, 2 low; -1: the game's detection
+    int fixHardwareDetection = 1;
     int alternatePixelCenter = 1;
 } g_cfg;
 
@@ -342,26 +342,69 @@ static void WriteCall(DWORD at, void* to) {
     WriteMem(at, c, 5);
 }
 
-// ---- sound quality -------------------------------------------------------------
-// The audio quality option (AUDIOQUALITY [0x657C98]: 0 high, 1 medium, 2 low;
-// each level its own rate, 32000/22050/16000 Hz, and number of voices) gets
-// its default from 0x44E580 when the front end sets up its options
-// (0x4E4BD3): high only on a CPU of at least 450 MHz with at least 64 MB of
-// memory. Both are measured in ways that overflow on today's PCs, so it
-// comes out low, and stays low until a save with its own setting is loaded.
-// The default is defaultAudioQuality instead (-1: the game's detection).
-static const DWORD kAudioDefault = 0x44E580;
-static const BYTE  kAudioDefaultBytes[] = { 0x8B, 0x0D, 0x08, 0xE9, 0x5C, 0x00, 0xB8, 0x83, 0xDE, 0x1B, 0x43 };
-static void SetAudioDefault() {
-    int q = g_cfg.defaultAudioQuality;
-    if (q < 0 || q > 2) return;
-    if (!Matches(kAudioDefault, kAudioDefaultBytes, sizeof kAudioDefaultBytes)) {
-        Logf("audio: 0x%06lX isn't as expected - the default quality left to the game\n", (unsigned long)kAudioDefault);
-        return;
+// ---- hardware detection ---------------------------------------------------------
+// The game picks its default settings from the CPU's speed and the memory
+// size (audio quality at 0x44E580: high from 450 MHz and 64 MB; textures and
+// detail from the same values), and both overflow on today's PCs:
+//  - The speed (0x555BC0 -> 0x555FA0 with a performance counter) is the TSC
+//    count over a fifth of a second times 5, in 32 bits, kept in hertz as a
+//    signed int ([0x5CE908], via 0x555A10's rounding). Above 2.147 GHz it's
+//    negative, so every "fast enough" check fails. 0x555FA0 is replaced by a
+//    64-bit measurement, capped at 2 GHz (kept below what the rounding's
+//    signed arithmetic can take).
+//  - The memory sizes come from GlobalMemoryStatus (0x53C3B0...), read as
+//    signed: each one is capped at 2 GB - 1.
+// [0x5CE908] also converts TSC counts to time in one place (0x438DD9...), so
+// with the cap those times are off by the real clock / 2 GHz there (they were
+// meaningless before).
+static const DWORD kCpuMeasure = 0x555FA0;
+static const BYTE  kCpuMeasureBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x38, 0x53, 0x56 };
+static const unsigned long long kCpuCap = 2000000000ULL;
+static int __cdecl MeasureCpu() {
+    LARGE_INTEGER f, a, b;
+    if (!QueryPerformanceFrequency(&f) || f.QuadPart <= 0) return (int)kCpuCap;
+    HANDLE th = GetCurrentThread();
+    DWORD_PTR old = SetThreadAffinityMask(th, 1);   // one core's TSC
+    QueryPerformanceCounter(&a);
+    unsigned long long t0 = __builtin_ia32_rdtsc();
+    Sleep(50);
+    QueryPerformanceCounter(&b);
+    unsigned long long t1 = __builtin_ia32_rdtsc();
+    if (old) SetThreadAffinityMask(th, old);
+    double secs = (double)(b.QuadPart - a.QuadPart) / (double)f.QuadPart;
+    unsigned long long hz = secs > 0 ? (unsigned long long)((double)(t1 - t0) / secs) : kCpuCap;
+    unsigned long long reported = hz > kCpuCap ? kCpuCap : hz;
+    Logf("hardware: CPU %llu MHz, reported to the game as %llu MHz\n", hz / 1000000, reported / 1000000);
+    return (int)reported;
+}
+
+typedef VOID (WINAPI *TGlobalMemoryStatus)(LPMEMORYSTATUS);
+static TGlobalMemoryStatus o_GlobalMemoryStatus;
+static VOID WINAPI HkGlobalMemoryStatus(LPMEMORYSTATUS ms) {
+    o_GlobalMemoryStatus(ms);
+    MEMORYSTATUSEX ex{}; ex.dwLength = sizeof ex;
+    const SIZE_T cap = 0x7FFFFFFF;
+    if (GlobalMemoryStatusEx(&ex)) {
+        auto c = [&](DWORDLONG v) { return (SIZE_T)(v > cap ? cap : v); };
+        ms->dwTotalPhys = c(ex.ullTotalPhys);         ms->dwAvailPhys = c(ex.ullAvailPhys);
+        ms->dwTotalPageFile = c(ex.ullTotalPageFile); ms->dwAvailPageFile = c(ex.ullAvailPageFile);
+        ms->dwTotalVirtual = c(ex.ullTotalVirtual);   ms->dwAvailVirtual = c(ex.ullAvailVirtual);
+    } else {
+        SIZE_T* f[] = { &ms->dwTotalPhys, &ms->dwAvailPhys, &ms->dwTotalPageFile, &ms->dwAvailPageFile, &ms->dwTotalVirtual, &ms->dwAvailVirtual };
+        for (SIZE_T* p : f) if (*p > cap) *p = cap;
     }
-    BYTE code[6] = { 0xB8, (BYTE)q, 0, 0, 0, 0xC3 };   // mov eax, q; ret
-    WriteMem(kAudioDefault, code, sizeof code);
-    Logf("audio: default quality %s\n", q == 0 ? "high" : q == 1 ? "medium" : "low");
+    static bool logged = false;
+    if (!logged) { logged = true; Logf("hardware: memory %lu MB as the game sees it\n", (unsigned long)(ms->dwTotalPhys >> 20)); }
+}
+static void FixHardwareDetection() {
+    if (Matches(kCpuMeasure, kCpuMeasureBytes, sizeof kCpuMeasureBytes)) WriteJmp(kCpuMeasure, (void*)&MeasureCpu);
+    else Logf("hardware: 0x%06lX isn't as expected - CPU speed left to the game\n", (unsigned long)kCpuMeasure);
+    const DWORD slot = 0x5B2140;                   // the exe's GlobalMemoryStatus import
+    if (!IsBadReadPtr((void*)slot, 4) && *(void**)slot) {
+        o_GlobalMemoryStatus = *(TGlobalMemoryStatus*)slot;
+        void* h = (void*)&HkGlobalMemoryStatus;
+        WriteMem(slot, &h, 4);
+    } else Logf("hardware: GlobalMemoryStatus import not found\n");
 }
 
 // ---- alternatePixelCenter --------------------------------------------------------
@@ -579,8 +622,8 @@ static void Init() {
     if (!IsSupportedExe()) { Logf("not the supported exe (3.50, timestamp 0x393C2E8F): nothing done\n"); return; }
     if (g_log) HookDiagnostics();
     g_cfg.portableInstall = IniInt("portableInstall", 1);
-    g_cfg.defaultAudioQuality = IniInt("defaultAudioQuality", 0);
-    SetAudioDefault();
+    g_cfg.fixHardwareDetection = IniInt("fixHardwareDetection", 1);
+    if (g_cfg.fixHardwareDetection) FixHardwareDetection();
     g_cfg.alternatePixelCenter = IniInt("alternatePixelCenter", 1);
     if (g_cfg.alternatePixelCenter) HookGetProcAddress();
     g_cfg.portableRegistry = IniInt("portableRegistry", 1);
