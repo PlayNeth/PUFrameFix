@@ -42,6 +42,7 @@ struct Config {
     int portableRegistry = 1;
     int logToFile = 1;
     int audioRate = 44100;
+    int bootAudioQuality = 0;       // 0 high, 1 medium, 2 low; -1: the game's (low)
     int alternatePixelCenter = 1;
 } g_cfg;
 
@@ -361,24 +362,56 @@ static int __cdecl HkSndConfig(BYTE* cfg) {
     WORD rate = *(WORD*)(cfg + 0x1A);
     int q = *(int*)0x657C98;
     if (g_cfg.audioRate > 0) {
-        WORD r = (WORD)(g_cfg.audioRate < 11025 ? 11025 : g_cfg.audioRate > 48000 ? 48000 : g_cfg.audioRate);
+        WORD r = (WORD)g_cfg.audioRate;          // (clamped to 11025...48000 at startup)
         *(WORD*)(cfg + 0x1A) = r;
         Logf("audio: quality %d (%s), the game's rate %u Hz - mixing at %u Hz\n", q,
              q == 0 ? "high" : q == 1 ? "medium" : q == 2 ? "low" : "defaults", rate, r);
     } else Logf("audio: quality %d, mixing at %u Hz\n", q, rate);
     return o_SndConfig(cfg);
 }
-static void SetAudioRate() {
+// At startup AUDIOQUALITY is low; a profile's own setting only replaces it
+// when a save is loaded. The first configuration (0x4A66B0 reads the setting
+// at 0x4A66B5: mov esi, [0x657C98]) uses bootAudioQuality instead, and the
+// setting is made that too, so the options show what's playing.
+static volatile int g_sndConfigs = 0;
+extern "C" int __cdecl BootQuality() {
+    int q = *(int*)0x657C98;
+    if (g_sndConfigs++ == 0 && g_cfg.bootAudioQuality >= 0 && g_cfg.bootAudioQuality <= 2 && q < 3) {
+        Logf("audio: startup quality %d made %d\n", q, g_cfg.bootAudioQuality);
+        q = g_cfg.bootAudioQuality;
+        *(int*)0x657C98 = q;
+    }
+    return q;
+}
+extern "C" void QualityStub();
+asm(".globl _QualityStub\n"
+    "_QualityStub:\n"
+    "    pushl %eax\n"
+    "    pushl %ecx\n"
+    "    pushl %edx\n"
+    "    call _BootQuality\n"
+    "    movl %eax, %esi\n"
+    "    popl %edx\n"
+    "    popl %ecx\n"
+    "    popl %eax\n"
+    "    ret\n");
+static void SetAudioSettings() {
+    static const BYTE kQualityRead[] = { 0x8B, 0x35, 0x98, 0x7C, 0x65, 0x00 };
+    if (g_cfg.bootAudioQuality >= 0) {
+        if (Matches(0x4A66B5, kQualityRead, sizeof kQualityRead)) {
+            WriteCall(0x4A66B5, (void*)&QualityStub);
+            BYTE nop = 0x90; WriteMem(0x4A66BA, &nop, 1);
+        } else Logf("audio: 0x4A66B5 isn't as expected - startup quality left as it is\n");
+    }
     int r = g_cfg.audioRate;
     if (r <= 0) return;
     if (r < 11025) r = 11025;
     if (r > 48000) r = 48000;
-    if (!Matches(kRateDefault, kRateDefaultBytes, sizeof kRateDefaultBytes)) {
-        Logf("audio: 0x%06lX isn't as expected - rate left as it is\n", (unsigned long)kRateDefault);
-        return;
-    }
-    WORD w = (WORD)r;
-    WriteMem(kRateDefault + 7, &w, 2);
+    g_cfg.audioRate = r;
+    if (Matches(kRateDefault, kRateDefaultBytes, sizeof kRateDefaultBytes)) {
+        WORD w = (WORD)r;
+        WriteMem(kRateDefault + 7, &w, 2);
+    } else Logf("audio: 0x%06lX isn't as expected - the library's default rate left as it is\n", (unsigned long)kRateDefault);
     static const BYTE kCfgCall[] = { 0xE8, 0xDD, 0xEE, 0x0B, 0x00 };
     if (Matches(0x4A67EE, kCfgCall, sizeof kCfgCall)) WriteCall(0x4A67EE, (void*)&HkSndConfig);
     else Logf("audio: 0x4A67EE isn't as expected - the quality settings keep their rates\n");
@@ -600,7 +633,8 @@ static void Init() {
     if (g_log) HookDiagnostics();
     g_cfg.portableInstall = IniInt("portableInstall", 1);
     g_cfg.audioRate = IniInt("audioRate", 44100);
-    SetAudioRate();
+    g_cfg.bootAudioQuality = IniInt("bootAudioQuality", 0);
+    SetAudioSettings();
     g_cfg.alternatePixelCenter = IniInt("alternatePixelCenter", 1);
     if (g_cfg.alternatePixelCenter) HookGetProcAddress();
     g_cfg.portableRegistry = IniInt("portableRegistry", 1);
