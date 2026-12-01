@@ -26,6 +26,7 @@
 //    there is taken from the Windows registry once if it has it, otherwise
 //    the game writes its default, which lands in the ini.
 #include <windows.h>
+#include <intrin.h>
 #include <cstdio>
 #include <cstring>
 #include <cstdarg>
@@ -442,14 +443,33 @@ static TIdx o_Strip, o_Fan, o_TriM, o_QuadM, o_LStrip, o_LineM, o_PointM, o_Spri
 // Test builds: every call site that draws through the wrappers is counted,
 // with one of its vertices, and listed in the log at exit (to tell the HUD's
 // draws from the rest).
-struct Site { DWORD ret; const char* kind; unsigned n; DWORD first, last; float v[6]; };
+struct Site { DWORD ret, up[4]; const char* kind; unsigned n; DWORD first, last; float v[6]; };
 static Site g_sites[512]; static int g_nSites = 0;
-static void Census(DWORD ret, const char* kind, const void* vtx) {
-    for (int i = 0; i < g_nSites; i++)
-        if (g_sites[i].ret == ret && g_sites[i].kind == kind) { g_sites[i].n++; g_sites[i].last = GetTickCount(); return; }
+// The game's return addresses further up the stack (values in its code that
+// follow a call instruction), to tell apart the callers of a shared helper.
+static int StackCallers(const DWORD* sp, DWORD* out, int max) {
+    int n = 0;
+    const DWORD* top = (const DWORD*)__readfsdword(4);   // the thread's stack base
+    for (int i = 0; i < 96 && n < max && sp + i < top; i++) {
+        DWORD a = sp[i];
+        if (a < 0x401006 || a >= 0x5B0000) continue;
+        const BYTE* c = (const BYTE*)a;
+        if (c[-5] == 0xE8 || (c[-6] == 0xFF && c[-5] == 0x15) || (c[-2] == 0xFF && (c[-1] & 0xF8) == 0xD0) ||
+            (c[-3] == 0xFF && (c[-2] & 0x38) == 0x10)) out[n++] = a;
+    }
+    return n;
+}
+static void Census(DWORD ret, const char* kind, const void* vtx, const DWORD* sp) {
+    DWORD up[4] = {};
+    StackCallers(sp, up, 4);
+    for (int i = 0; i < g_nSites; i++) {
+        Site& t = g_sites[i];
+        if (t.ret == ret && t.kind == kind && !memcmp(t.up, up, sizeof up)) { t.n++; t.last = GetTickCount(); return; }
+    }
     if (g_nSites >= 512) return;
     Site& t = g_sites[g_nSites++];
     t.ret = ret; t.kind = kind; t.n = 1; t.first = t.last = GetTickCount();
+    memcpy(t.up, up, sizeof up);
     if (vtx && !IsBadReadPtr(vtx, 32)) {
         const float* f = (const float*)vtx;
         t.v[0] = f[0]; t.v[1] = f[1]; t.v[2] = f[2]; t.v[3] = f[3]; t.v[4] = f[6]; t.v[5] = f[7];
@@ -458,14 +478,16 @@ static void Census(DWORD ret, const char* kind, const void* vtx) {
 static void DumpCensus() {
     if (!g_nSites) return;
     DWORD t0 = g_sites[0].first;
-    Logf("draw call sites (caller, call, count, first/last ms, one vertex x y z rhw u v):\n");
+    Logf("draw call sites (caller, callers above it, call, count, first/last ms, one vertex x y z rhw u v):\n");
     for (int i = 0; i < g_nSites; i++) {
         const Site& t = g_sites[i];
-        Logf("  0x%06lX %-12s %8u %7lu %7lu  %.2f %.2f %.4f %.4f  %.5f %.5f\n", (unsigned long)t.ret, t.kind, t.n,
-             (unsigned long)(t.first - t0), (unsigned long)(t.last - t0), t.v[0], t.v[1], t.v[2], t.v[3], t.v[4], t.v[5]);
+        Logf("  0x%06lX [%06lX %06lX %06lX %06lX] %-10s %8u %7lu %7lu  %.2f %.2f %.4f %.4f  %.5f %.5f\n",
+             (unsigned long)t.ret, (unsigned long)t.up[0], (unsigned long)t.up[1], (unsigned long)t.up[2], (unsigned long)t.up[3],
+             t.kind, t.n, (unsigned long)(t.first - t0), (unsigned long)(t.last - t0),
+             t.v[0], t.v[1], t.v[2], t.v[3], t.v[4], t.v[5]);
     }
 }
-#define CENSUS(kind, vtx) Census((DWORD)__builtin_return_address(0), kind, vtx)
+#define CENSUS(kind, vtx) Census((DWORD)__builtin_return_address(0), kind, vtx, (const DWORD*)__builtin_frame_address(0) + 2)
 static inline int Stride() {
     int s = g_vtxStride ? *g_vtxStride : 32;
     return s == 32 || s == 40 ? s : 32;
