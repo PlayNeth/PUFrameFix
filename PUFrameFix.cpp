@@ -414,103 +414,99 @@ static void FixHardwareDetection() {
 
 // ---- alternatePixelCenter --------------------------------------------------------
 // Direct3D takes a pixel's centre to be at whole coordinates, where the game's
-// 2D pictures are laid out for pixels that start there, so they come out
-// blurred and a texel off. Every vertex on its way to the Direct3D driver
-// (dx7z.dll, the 3.50 one: PE timestamp 951969132) is moved half a pixel up
-// and left. The draw calls are wrapped when the game looks them up
-// (GetProcAddress, from THRASH_opendll 0x575033). The driver's calls:
-//  - drawpoint(v), drawline(a, b), drawtri(a, b, c), drawquad(a, b, c, d),
-//    drawsprite(a, b): pointers to single vertices;
-//  - the @12 strips and meshes (count, vertices, indices): 32-bit indices
-//    into the vertex array, count+2 of them for a strip or fan, count+1 for a
-//    line strip, 3/4/2/1 per triangle/quad/line/point, 2 per sprite.
-// A vertex is [0x6001810C] bytes in the driver (32, or 40 with two texture
-// coordinates; sprites always 32), x and y its first two floats. The game's
-// own vertices are never changed: shifted copies are passed instead.
+// pictures are laid out for pixels that start there, so they come out blurred
+// and a texel off. As with DDrawCompat's AlternatePixelCenter, every
+// pre-transformed vertex (D3DFVF_XYZRHW) the Direct3D driver (dx7z.dll, the
+// 3.50 one: PE timestamp 951969132) draws is moved half a pixel up and left,
+// at the Direct3D device itself: the driver's own draw calls, and the ones it
+// makes for the game through THRASH_setstate (where the race's 3D scene and
+// the HUD's gauges are drawn), all end in the device's DrawPrimitive (vtable
+// +0x64) and DrawIndexedPrimitive (+0x68). The game's vertices are never
+// changed: shifted copies are drawn instead. The device is the driver's
+// [dx7z + 0x31F90] and [dx7z + 0x21B8C]; its vtable is hooked once it exists
+// (checked at the driver's setstate and pageflip, which the game looks up with
+// GetProcAddress from THRASH_opendll, 0x575033). Draws from vertex buffers
+// (+0x7C, +0x80) can't be copied like that; they're counted in the log.
 static const DWORD kDx7zTimestamp = 951969132;
-static const DWORD kDx7zStrideRva = 0x1810C;
-static volatile int* g_vtxStride = nullptr;       // the driver's current vertex size
+static BYTE* g_dx7z = nullptr;
 static bool g_apc = false;
-typedef void (WINAPI *TV1)(void*);
-typedef void (WINAPI *TV2)(void*, void*);
-typedef void (WINAPI *TV3)(void*, void*, void*);
-typedef void (WINAPI *TV4)(void*, void*, void*, void*);
-typedef void (WINAPI *TIdx)(int, void*, const DWORD*);
-static TV1 o_Point; static TV2 o_Line, o_Sprite; static TV3 o_Tri; static TV4 o_Quad;
-static TIdx o_Strip, o_Fan, o_TriM, o_QuadM, o_LStrip, o_LineM, o_PointM, o_SpriteM;
 
-static inline int Stride() {
-    int s = g_vtxStride ? *g_vtxStride : 32;
-    return s == 32 || s == 40 ? s : 32;
+static int FvfStride(DWORD fvf) {
+    int s = 0;
+    switch (fvf & 0x00E) { case 0x002: s = 12; break; case 0x004: s = 16; break;
+                           case 0x006: s = 16; break; case 0x008: s = 20; break; case 0x00A: s = 24; break;
+                           case 0x00C: s = 28; break; case 0x00E: s = 32; break; }
+    if (fvf & 0x010) s += 12;                      // normal
+    if (fvf & 0x020) s += 4;                       // point size
+    if (fvf & 0x040) s += 4;                       // diffuse
+    if (fvf & 0x080) s += 4;                       // specular
+    int tex = (fvf >> 8) & 0xF;
+    for (int i = 0; i < tex; i++) {
+        static const int kSize[4] = { 8, 12, 16, 4 };
+        s += kSize[(fvf >> (16 + i * 2)) & 3];
+    }
+    return s;
 }
-extern "C" volatile int g_raceFrame;              // set while a race frame is drawn
-static inline void Shift(BYTE* v) { if (!g_raceFrame) { ((float*)v)[0] -= 0.5f; ((float*)v)[1] -= 0.5f; } }
 static BYTE* g_vb = nullptr; static size_t g_vbCap = 0;
-static BYTE* VB(size_t n) {
-    if (n > g_vbCap) { free(g_vb); g_vbCap = n + 0x10000; g_vb = (BYTE*)malloc(g_vbCap); if (!g_vb) g_vbCap = 0; }
+static BYTE* ShiftedCopy(const void* v, DWORD n, int stride) {
+    size_t bytes = (size_t)n * stride;
+    if (bytes > g_vbCap) { free(g_vb); g_vbCap = bytes + 0x10000; g_vb = (BYTE*)malloc(g_vbCap); if (!g_vb) { g_vbCap = 0; return nullptr; } }
+    memcpy(g_vb, v, bytes);
+    for (DWORD i = 0; i < n; i++) { float* f = (float*)(g_vb + (size_t)i * stride); f[0] -= 0.5f; f[1] -= 0.5f; }
     return g_vb;
 }
-// shifted copies of single vertices, one after another
-struct Singles { BYTE b[4][40]; };
-static void* One(Singles& s, int i, const void* v, int size) { memcpy(s.b[i], v, size); Shift(s.b[i]); return s.b[i]; }
-static void WINAPI WPoint(void* a) { Singles s; int z = Stride(); o_Point(One(s, 0, a, z)); }
-static void WINAPI WLine(void* a, void* b) { Singles s; int z = Stride(); o_Line(One(s, 0, a, z), One(s, 1, b, z)); }
-static void WINAPI WTri(void* a, void* b, void* c) { Singles s; int z = Stride(); o_Tri(One(s, 0, a, z), One(s, 1, b, z), One(s, 2, c, z)); }
-static void WINAPI WQuad(void* a, void* b, void* c, void* d) {
-    Singles s; int z = Stride(); o_Quad(One(s, 0, a, z), One(s, 1, b, z), One(s, 2, c, z), One(s, 3, d, z));
+typedef HRESULT (WINAPI *TDrawPrim)(void*, DWORD, DWORD, void*, DWORD, DWORD);
+typedef HRESULT (WINAPI *TDrawIdx)(void*, DWORD, DWORD, void*, DWORD, WORD*, DWORD, DWORD);
+typedef HRESULT (WINAPI *TDrawPrimVB)(void*, DWORD, void*, DWORD, DWORD, DWORD);
+typedef HRESULT (WINAPI *TDrawIdxVB)(void*, DWORD, void*, DWORD, DWORD, WORD*, DWORD, DWORD);
+static TDrawPrim o_DrawPrim; static TDrawIdx o_DrawIdx; static TDrawPrimVB o_DrawPrimVB; static TDrawIdxVB o_DrawIdxVB;
+static HRESULT WINAPI HkDrawPrim(void* dev, DWORD type, DWORD fvf, void* v, DWORD n, DWORD flags) {
+    if ((fvf & 0x00E) == 0x004 && v && n && n < 0x100000)
+        if (BYTE* c = ShiftedCopy(v, n, FvfStride(fvf))) return o_DrawPrim(dev, type, fvf, c, n, flags);
+    return o_DrawPrim(dev, type, fvf, v, n, flags);
 }
-static void WINAPI WSprite(void* a, void* b) { Singles s; o_Sprite(One(s, 0, a, 32), One(s, 1, b, 32)); }
-// The vertices an indexed call uses (up to the highest index) are copied
-// shifted; the indices are passed as they are.
-static void IdxCall(TIdx f, int n, void* v, const DWORD* idx, int nIdx, int stride) {
-    if (g_raceFrame || n <= 0 || !v || !idx || nIdx <= 0) return f(n, v, idx);
-    DWORD hi = 0;
-    for (int i = 0; i < nIdx; i++) if (idx[i] > hi) hi = idx[i];
-    if (hi > 0x100000) return f(n, v, idx);       // not a plausible vertex count
-    size_t bytes = (size_t)(hi + 1) * stride;
-    BYTE* b = VB(bytes);
-    if (!b) return f(n, v, idx);
-    memcpy(b, v, bytes);
-    for (DWORD i = 0; i <= hi; i++) Shift(b + (size_t)i * stride);
-    f(n, b, idx);
+static HRESULT WINAPI HkDrawIdx(void* dev, DWORD type, DWORD fvf, void* v, DWORD n, WORD* idx, DWORD ni, DWORD flags) {
+    if ((fvf & 0x00E) == 0x004 && v && n && n < 0x100000)
+        if (BYTE* c = ShiftedCopy(v, n, FvfStride(fvf))) return o_DrawIdx(dev, type, fvf, c, n, idx, ni, flags);
+    return o_DrawIdx(dev, type, fvf, v, n, idx, ni, flags);
 }
-static void WINAPI WStrip(int n, void* v, const DWORD* i)  { IdxCall(o_Strip, n, v, i, n + 2, Stride()); }
-static void WINAPI WFan(int n, void* v, const DWORD* i)    { IdxCall(o_Fan, n, v, i, n + 2, Stride()); }
-static void WINAPI WTriM(int n, void* v, const DWORD* i)   { IdxCall(o_TriM, n, v, i, n * 3, Stride()); }
-static void WINAPI WQuadM(int n, void* v, const DWORD* i)  { IdxCall(o_QuadM, n, v, i, n * 4, Stride()); }
-static void WINAPI WLStrip(int n, void* v, const DWORD* i) { IdxCall(o_LStrip, n, v, i, n + 1, Stride()); }
-static void WINAPI WLineM(int n, void* v, const DWORD* i)  { IdxCall(o_LineM, n, v, i, n * 2, Stride()); }
-static void WINAPI WPointM(int n, void* v, const DWORD* i) { IdxCall(o_PointM, n, v, i, n, Stride()); }
-static void WINAPI WSpriteM(int n, void* v, const DWORD* i){ IdxCall(o_SpriteM, n, v, i, n * 2, 32); }
-
-// Not the race: like NFS III's dashboard, the HUD's pictures (the tach, the
-// speedometer...) are already laid out for Direct3D's pixel centres, and the
-// move blurs them. The race's 3D scene doesn't go through these calls at all,
-// and its 2D sprites are drawn in batches that can be flushed after the HUD's
-// own passes, so the whole race frame is left as it is: from the start of the
-// race's frame (0x4689C0, a thiscall, called at 0x41532A and 0x415C7A) to the
-// page flip that shows it. The menus, which don't go through 0x4689C0, keep
-// the move.
-extern "C" volatile int g_raceFrame;
-volatile int g_raceFrame = 0;
-extern "C" void RaceFrameStub();
-asm(".globl _RaceFrameStub\n"
-    "_RaceFrameStub:\n"
-    "    movl $1, _g_raceFrame\n"
-    "    movl $0x4689C0, %eax\n"
-    "    jmp *%eax\n");
+static volatile LONG g_vbDraws = 0;
+static void NoteVB(void* vb) {
+    if (InterlockedIncrement(&g_vbDraws) != 1 || !vb) return;
+    struct { DWORD size, caps, fvf, n; } desc = { 16, 0, 0, 0 };
+    typedef HRESULT (WINAPI *TDesc)(void*, void*);
+    ((TDesc)(*(void***)vb)[6])(vb, &desc);
+    Logf("pixel centre: the game draws from vertex buffers too (FVF 0x%lX%s) - those aren't moved\n",
+         (unsigned long)desc.fvf, (desc.fvf & 0x00E) == 0x004 ? ", pre-transformed" : "");
+}
+static HRESULT WINAPI HkDrawPrimVB(void* dev, DWORD type, void* vb, DWORD start, DWORD n, DWORD flags) {
+    NoteVB(vb); return o_DrawPrimVB(dev, type, vb, start, n, flags);
+}
+static HRESULT WINAPI HkDrawIdxVB(void* dev, DWORD type, void* vb, DWORD start, DWORD n, WORD* idx, DWORD ni, DWORD flags) {
+    NoteVB(vb); return o_DrawIdxVB(dev, type, vb, start, n, idx, ni, flags);
+}
+static void** g_hookedVtbl = nullptr;
+static void HookDevice() {
+    if (!g_apc || !g_dx7z) return;
+    void* dev = *(void**)(g_dx7z + 0x31F90);
+    if (!dev) dev = *(void**)(g_dx7z + 0x21B8C);
+    if (!dev || IsBadReadPtr(dev, 4)) return;
+    void** vt = *(void***)dev;
+    if (vt == g_hookedVtbl || IsBadReadPtr(vt, 0x84)) return;
+    if (vt[25] == (void*)&HkDrawPrim) { g_hookedVtbl = vt; return; }
+    o_DrawPrim = (TDrawPrim)vt[25]; o_DrawIdx = (TDrawIdx)vt[26];
+    o_DrawPrimVB = (TDrawPrimVB)vt[31]; o_DrawIdxVB = (TDrawIdxVB)vt[32];
+    void* h[4] = { (void*)&HkDrawPrim, (void*)&HkDrawIdx, (void*)&HkDrawPrimVB, (void*)&HkDrawIdxVB };
+    WriteMem((DWORD)&vt[25], &h[0], 8);
+    WriteMem((DWORD)&vt[31], &h[2], 8);
+    g_hookedVtbl = vt;
+    Logf("pixel centre: Direct3D device 0x%08lX hooked - every pre-transformed vertex moved by (-0.5, -0.5)\n", (unsigned long)dev);
+}
 typedef void (WINAPI *TFlip)();
-static TFlip o_Flip;
-static void WINAPI WFlip() { o_Flip(); g_raceFrame = 0; }
-static void HookRaceFrame() {
-    static const BYTE kA[] = { 0xE8, 0x91, 0x36, 0x05, 0x00 };
-    static const BYTE kB[] = { 0xE8, 0x41, 0x2D, 0x05, 0x00 };
-    if (Matches(0x41532A, kA, sizeof kA) && Matches(0x415C7A, kB, sizeof kB)) {
-        WriteCall(0x41532A, (void*)&RaceFrameStub);
-        WriteCall(0x415C7A, (void*)&RaceFrameStub);
-        Logf("pixel centre: race frames (the HUD) left as they are\n");
-    } else Logf("pixel centre: 0x41532A/0x415C7A aren't as expected - the race HUD is moved too\n");
-}
+typedef int (WINAPI *TSetState)(int, int);
+static TFlip o_Flip; static TSetState o_SetState;
+static void WINAPI WFlip() { HookDevice(); o_Flip(); }
+static int WINAPI WSetState(int st, int v) { if (!g_hookedVtbl) HookDevice(); return o_SetState(st, v); }
 
 typedef FARPROC (WINAPI *TGetProcAddress)(HMODULE, LPCSTR);
 static TGetProcAddress o_GetProcAddress;
@@ -523,31 +519,14 @@ static FARPROC WINAPI HkGetProcAddress(HMODULE m, LPCSTR name) {
         char fn[MAX_PATH] = {}; GetModuleFileNameA(m, fn, MAX_PATH);
         IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)((BYTE*)m + ((IMAGE_DOS_HEADER*)m)->e_lfanew);
         g_apc = g_cfg.alternatePixelCenter && nt->FileHeader.TimeDateStamp == kDx7zTimestamp;
-        g_vtxStride = g_apc ? (volatile int*)((BYTE*)m + kDx7zStrideRva) : nullptr;
+        g_dx7z = g_apc ? (BYTE*)m : nullptr;
+        g_hookedVtbl = nullptr;
         Logf("renderer driver: %s\n", fn);
-        if (g_cfg.alternatePixelCenter)
-            Logf("pixel centre: %s\n", g_apc ? "every vertex moved by (-0.5, -0.5)"
-                                              : "left as it is (the 3.50 dx7z.dll only)");
+        if (g_cfg.alternatePixelCenter && !g_apc) Logf("pixel centre: left as it is (the 3.50 dx7z.dll only)\n");
     }
     if (!g_apc) return p;
-    struct W { const char* n; void** real; void* wr; };
-    static const W kW[] = {
-        { "_THRASH_drawpoint@4", (void**)&o_Point, (void*)&WPoint },
-        { "_THRASH_drawline@8", (void**)&o_Line, (void*)&WLine },
-        { "_THRASH_drawtri@12", (void**)&o_Tri, (void*)&WTri },
-        { "_THRASH_drawquad@16", (void**)&o_Quad, (void*)&WQuad },
-        { "_THRASH_drawsprite@8", (void**)&o_Sprite, (void*)&WSprite },
-        { "_THRASH_drawtristrip@12", (void**)&o_Strip, (void*)&WStrip },
-        { "_THRASH_drawtrifan@12", (void**)&o_Fan, (void*)&WFan },
-        { "_THRASH_drawtrimesh@12", (void**)&o_TriM, (void*)&WTriM },
-        { "_THRASH_drawquadmesh@12", (void**)&o_QuadM, (void*)&WQuadM },
-        { "_THRASH_drawlinestrip@12", (void**)&o_LStrip, (void*)&WLStrip },
-        { "_THRASH_drawlinemesh@12", (void**)&o_LineM, (void*)&WLineM },
-        { "_THRASH_drawpointmesh@12", (void**)&o_PointM, (void*)&WPointM },
-        { "_THRASH_drawspritemesh@12", (void**)&o_SpriteM, (void*)&WSpriteM },
-        { "_THRASH_pageflip@0", (void**)&o_Flip, (void*)&WFlip },
-    };
-    for (const W& w : kW) if (!strcmp(name, w.n)) { *w.real = (void*)p; return (FARPROC)w.wr; }
+    if (!strcmp(name, "_THRASH_pageflip@0")) { o_Flip = (TFlip)(void*)p; return (FARPROC)(void*)&WFlip; }
+    if (!strcmp(name, "_THRASH_setstate@8")) { o_SetState = (TSetState)(void*)p; return (FARPROC)(void*)&WSetState; }
     return p;
 }
 static void HookGetProcAddress() {
@@ -661,10 +640,7 @@ static void Init() {
     g_cfg.fixHardwareDetection = IniInt("fixHardwareDetection", 1);
     if (g_cfg.fixHardwareDetection) FixHardwareDetection();
     g_cfg.alternatePixelCenter = IniInt("alternatePixelCenter", 1);
-    if (g_cfg.alternatePixelCenter) {
-        HookGetProcAddress();
-        if (IniInt("unshiftedRaceFrames", 0)) HookRaceFrame();   // test switch: race frames left as they are
-    }
+    if (g_cfg.alternatePixelCenter) HookGetProcAddress();
     g_cfg.portableRegistry = IniInt("portableRegistry", 1);
     if (g_cfg.portableInstall) {
         SetCurrentDirectoryA(g_dir);
