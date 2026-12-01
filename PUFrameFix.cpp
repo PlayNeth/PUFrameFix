@@ -362,6 +362,7 @@ static const BYTE  kCpuMeasureBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x38, 0x
 static const unsigned long long kCpuCap = 2000000000ULL;
 // The game measures again every time it rechecks the hardware (several
 // times a session), so the first result is kept.
+static double g_tscScale = 1.0;                  // reported / real clock
 static int __cdecl MeasureCpu() {
     static int cached = 0;
     if (cached) return cached;
@@ -380,6 +381,7 @@ static int __cdecl MeasureCpu() {
     unsigned long long reported = hz > kCpuCap ? kCpuCap : hz;
     Logf("hardware: CPU %llu MHz, reported to the game as %llu MHz\n", hz / 1000000, reported / 1000000);
     cached = (int)reported;
+    if (hz > 0) g_tscScale = (double)reported / (double)hz;
     return cached;
 }
 
@@ -401,7 +403,40 @@ static VOID WINAPI HkGlobalMemoryStatus(LPMEMORYSTATUS ms) {
     static bool logged = false;
     if (!logged) { logged = true; Logf("hardware: memory %lu MB as the game sees it\n", (unsigned long)(ms->dwTotalPhys >> 20)); }
 }
+// The game also times some animations with the TSC (0x438390, from 0x43E537:
+// the driver's gear shift among them): it takes the TSC at the start, a
+// duration of seconds * [0x5CE908] ticks, and compares the TSC against it.
+// With the clock reported lower than it is, those would play faster by the
+// same factor, so where it reads the TSC (six times, each "cmp [0x5DEB24], 0;
+// je; rdtsc", 11 bytes) it gets the TSC scaled to the reported clock instead.
+extern "C" DWORD __cdecl ScaledTsc() {
+    if (g_tscScale == 1.0) MeasureCpu();         // (normally measured long before)
+    return (DWORD)(unsigned long long)((double)__builtin_ia32_rdtsc() * g_tscScale);
+}
+extern "C" void ScaledTscStub();
+asm(".globl _ScaledTscStub\n"
+    "_ScaledTscStub:\n"
+    "    pushl %ecx\n"
+    "    pushl %edx\n"
+    "    call _ScaledTsc\n"
+    "    popl %edx\n"
+    "    popl %ecx\n"
+    "    ret\n");
+static void ScaleAnimationTsc() {
+    static const DWORD kSites[] = { 0x438B89, 0x438DBB, 0x438F0A, 0x438FA0, 0x439169, 0x4391BD };
+    static const BYTE kBytes[] = { 0x83, 0x3D, 0x24, 0xEB, 0x5D, 0x00, 0x00, 0x74, 0x02, 0x0F, 0x31 };
+    for (DWORD a : kSites) if (!Matches(a, kBytes, sizeof kBytes)) {
+        Logf("hardware: 0x%06lX isn't as expected - animation timing left as it is\n", (unsigned long)a);
+        return;
+    }
+    for (DWORD a : kSites) {
+        WriteCall(a, (void*)&ScaledTscStub);
+        static const BYTE nops[6] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+        WriteMem(a + 5, nops, sizeof nops);
+    }
+}
 static void FixHardwareDetection() {
+    ScaleAnimationTsc();
     if (Matches(kCpuMeasure, kCpuMeasureBytes, sizeof kCpuMeasureBytes)) WriteJmp(kCpuMeasure, (void*)&MeasureCpu);
     else Logf("hardware: 0x%06lX isn't as expected - CPU speed left to the game\n", (unsigned long)kCpuMeasure);
     const DWORD slot = 0x5B2140;                   // the exe's GlobalMemoryStatus import
