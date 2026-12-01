@@ -1,0 +1,325 @@
+// PUFrameFix.asi
+// Portable install for Need for Speed: Porsche Unleashed (PC).
+//
+// Supported exe: the 3.50 patch's game, unprotected (PE timestamp 0x393C2E8F,
+// image base 0x400000). Every patch site is byte-checked first; on any other
+// exe the ASI does nothing.
+//
+// What this ASI does:
+//  - portableInstall: the game reads install.txt (0x4B6FF0, called from
+//    0x4A5496) from the folder it was started in, or from the CD. Each line is
+//    a 3-character prefix and a folder: line 1 the language, line 2 "local",
+//    then the folders the game's data lives in (".\gamedata\track\" and so
+//    on), which every data load puts in front of its file name. With no file
+//    the game dereferences a null pointer and crashes before its window. The
+//    table it fills (60 line pointers at 0x65B2A0, the file's buffer at
+//    [0x65B29C]) is filled by the mod instead: from install.txt in the game's
+//    folder, or from the full install's own list when there's none. The
+//    working folder is set to the game's folder at startup, since the paths
+//    are relative to it.
+//  - portableRegistry: the game keeps its settings under
+//    HKLM\SOFTWARE\Electronic Arts\Need for Speed - Porsche (or "Porsche
+//    Unleashed", "Porsche 2000"), opened with full access. Without the
+//    installer's key, or on Windows without administrator rights, it gets no
+//    settings at all. The registry calls for that key are answered from
+//    PUFrameFix.ini's [Registry] section instead; a value that's missing
+//    there is taken from the Windows registry once if it has it, otherwise
+//    the game writes its default, which lands in the ini.
+#include <windows.h>
+#include <cstdio>
+#include <cstring>
+#include <cstdarg>
+#include <cstdlib>
+
+// ---- config, log -----------------------------------------------------------
+static char g_dir[MAX_PATH];      // the game's folder, with a closing backslash
+static char g_iniPath[MAX_PATH];
+static FILE* g_log = nullptr;
+
+struct Config {
+    int portableInstall = 1;
+    int portableRegistry = 1;
+    int logToFile = 1;
+} g_cfg;
+
+static void Logf(const char* fmt, ...) {
+    if (!g_log) return;
+    va_list ap; va_start(ap, fmt); vfprintf(g_log, fmt, ap); va_end(ap);
+    fflush(g_log);
+}
+
+static int IniInt(const char* key, int def) {
+    char buf[32];
+    GetPrivateProfileStringA("PUFrameFix", key, "", buf, sizeof buf, g_iniPath);
+    if (!buf[0]) {
+        char v[16]; snprintf(v, sizeof v, "%d", def);
+        WritePrivateProfileStringA("PUFrameFix", key, v, g_iniPath);
+        return def;
+    }
+    return atoi(buf);
+}
+
+// ---- patching --------------------------------------------------------------
+static bool Matches(DWORD addr, const BYTE* bytes, size_t n) {
+    if (IsBadReadPtr((void*)addr, n)) return false;
+    return memcmp((void*)addr, bytes, n) == 0;
+}
+static void WriteMem(DWORD addr, const void* data, size_t n) {
+    DWORD old;
+    VirtualProtect((void*)addr, n, PAGE_EXECUTE_READWRITE, &old);
+    memcpy((void*)addr, data, n);
+    VirtualProtect((void*)addr, n, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), (void*)addr, n);
+}
+static void WriteJmp(DWORD at, void* to) {
+    BYTE j[5] = { 0xE9 };
+    *(DWORD*)(j + 1) = (DWORD)to - (at + 5);
+    WriteMem(at, j, 5);
+}
+
+// ---- install.txt -----------------------------------------------------------
+static const DWORD kInstallLoad = 0x4B6FF0;       // the game's install.txt reader
+static const BYTE  kInstallLoadBytes[] = { 0x56, 0x57, 0x6A, 0x00, 0x68, 0x08, 0x6F, 0x5D, 0x00, 0xE8 };
+static char** const g_installLines = (char**)0x65B2A0;   // 60 pointers
+static void** const g_installBuf = (void**)0x65B29C;     // freed at shutdown (0x4B7070) when set
+static const int kInstallLines = 60;
+
+// The full install's own list (written by the installer for a full install).
+static const char kDefaultInstall[] =
+    "4nnenglish\r\n" "4nnlocal\r\n"
+    "0nn.\\gamedata\\simulation\\ai\\\r\n" "0nn.\\gamedata\\simulation\\cardata\\\r\n"
+    "0nn.\\gamedata\\simulation\\aicardata\\\r\n" "0nn.\\gamedata\\simulation\\aicardata\\work\\\r\n"
+    "0nn.\\gamedata\\track\\\r\n" "0nn.\\gamedata\\tmptrk\\\r\n" "0nn.\\gamedata\\track\\data\\\r\n"
+    "0nn.\\gamedata\\track\\tutor\\\r\n" "0nn.\\gamedata\\track\\curve\\\r\n" "0nn.\\gamedata\\track\\curve\\work\\\r\n"
+    "0nn.\\gamedata\\track\\best\\\r\n" "0nn.\\gamedata\\track\\best\\work\\\r\n"
+    "0nn.\\gamedata\\track\\aibest\\\r\n" "0nn.\\gamedata\\track\\aibest\\work\\\r\n"
+    "0nn.\\gamedata\\track\\racer\\\r\n" "0nn.\\gamedata\\track\\racer\\work\\\r\n"
+    "0nn.\\gamedata\\track\\traffic\\\r\n" "0nn.\\gamedata\\track\\traffic\\work\\\r\n"
+    "0nn.\\gamedata\\track\\profile\\\r\n" "0nn.\\gamedata\\track\\profile\\work\\\r\n"
+    "0nn.\\gamedata\\track\\cops\\\r\n" "0nn.\\gamedata\\track\\cops\\work\\\r\n"
+    "0nn.\\gamedata\\carmodel\\\r\n" "0nn.\\drivers\\\r\n" "0nn.\\drivers\\\r\n"
+    "0nn.\\gamedata\\render\\\r\n" "0nn.\\gamedata\\dashhud\\\r\n" "0nn.\\gamedata\\music\\\r\n"
+    "0nn.\\gamedata\\sounds\\\r\n" "0nn.\\gamedata\\speech\\\r\n" "0nn.\\gamedata\\prefs\\\r\n"
+    "0nn.\\gamedata\\force\\\r\n" "0nn.\\\r\n" "0nn.\\FeData\\movies\\\r\n"
+    "0nn.\\FEData\\controls\\\r\n" "0nn.\\FEData\\art\\\r\n" "0nn.\\FEData\\showcase\\\r\n"
+    "0nn.\\FEData\\chron\\\r\n" "0nn.\\FEData\\locale\\\r\n" "0nn.\\FEData\\layouts\\\r\n"
+    "0nn.\\FEData\\data\\\r\n" "0nn.\\FEData\\models\\\r\n" "0nn.\\FEData\\trackart\\\r\n"
+    "0nn.\\FEData\\factory\\\r\n" "0nn.\\gamedata\\oldtrack\\\r\n" "0nn.\\gamedata\\oldtrack\\data\\\r\n"
+    "0nn.\\SaveData\\\r\n";
+
+static char* g_installText = nullptr;             // kept for the whole run
+
+// Same table as the game's reader: each line's text after its first 3
+// characters, the line ends cut off.
+static void __cdecl InstallLoad() {
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%sinstall.txt", g_dir);
+    size_t n = 0;
+    if (FILE* f = fopen(path, "rb")) {
+        fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+        if (sz > 0 && sz < 0x100000) {
+            g_installText = (char*)calloc((size_t)sz + 1, 1);
+            if (g_installText) n = fread(g_installText, 1, (size_t)sz, f);
+        }
+        fclose(f);
+    }
+    if (g_installText && n) Logf("install: %s (%u bytes)\n", path, (unsigned)n);
+    else {
+        free(g_installText);
+        n = sizeof kDefaultInstall - 1;
+        g_installText = (char*)malloc(n + 1);
+        if (!g_installText) return;
+        memcpy(g_installText, kDefaultInstall, n + 1);
+        Logf("install: no install.txt in %s - the full install's list is used\n", g_dir);
+    }
+    g_installText[n] = 0;
+    memset(g_installLines, 0, kInstallLines * sizeof(char*));
+    *g_installBuf = nullptr;                      // ours: the game mustn't free it
+    char* p = g_installText; char* end = g_installText + n;
+    int count = 0;
+    while (p < end && count < kInstallLines) {
+        char* eol = p;
+        while (eol < end && *eol != '\r' && *eol != '\n') eol++;
+        char* next = eol;
+        while (next < end && (*next == '\r' || *next == '\n')) next++;
+        *eol = 0;
+        g_installLines[count++] = (eol - p >= 3) ? p + 3 : eol;
+        p = next;
+    }
+    Logf("install: %d lines\n", count);
+}
+
+// ---- registry --------------------------------------------------------------
+// The game's key, answered from the ini. HKEY values the game only passes back.
+static const HKEY kFakeKey = (HKEY)(ULONG_PTR)0x7E550001;
+static const char* const kGameKeys[] = {
+    "SOFTWARE\\Electronic Arts\\Need for Speed - Porsche",   // also matches the two longer names
+};
+static char g_realKeyPath[MAX_PATH];             // the subkey the game asked for, for the one-time lookup
+
+typedef LONG (WINAPI *TRegOpenKeyExA)(HKEY, LPCSTR, DWORD, REGSAM, PHKEY);
+typedef LONG (WINAPI *TRegOpenKeyA)(HKEY, LPCSTR, PHKEY);
+typedef LONG (WINAPI *TRegCreateKeyA)(HKEY, LPCSTR, PHKEY);
+typedef LONG (WINAPI *TRegCloseKey)(HKEY);
+typedef LONG (WINAPI *TRegFlushKey)(HKEY);
+typedef LONG (WINAPI *TRegQueryValueExA)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+typedef LONG (WINAPI *TRegSetValueExA)(HKEY, LPCSTR, DWORD, DWORD, const BYTE*, DWORD);
+static TRegOpenKeyExA    o_RegOpenKeyExA;
+static TRegOpenKeyA      o_RegOpenKeyA;
+static TRegCreateKeyA    o_RegCreateKeyA;
+static TRegCloseKey      o_RegCloseKey;
+static TRegFlushKey      o_RegFlushKey;
+static TRegQueryValueExA o_RegQueryValueExA;
+static TRegSetValueExA   o_RegSetValueExA;
+
+static bool IsGameKey(HKEY root, LPCSTR sub) {
+    if (root != HKEY_LOCAL_MACHINE || !sub) return false;
+    for (const char* k : kGameKeys)
+        if (!_strnicmp(sub, k, strlen(k))) return true;
+    return false;
+}
+static LONG OpenGameKey(LPCSTR sub, PHKEY out) {
+    if (!out) return ERROR_INVALID_PARAMETER;
+    *out = kFakeKey;
+    snprintf(g_realKeyPath, sizeof g_realKeyPath, "%s", sub);
+    static int logged = 0;
+    if (logged < 4) { logged++; Logf("registry: HKLM\\%s answered from the ini\n", sub); }
+    return ERROR_SUCCESS;
+}
+static LONG WINAPI HkRegOpenKeyExA(HKEY k, LPCSTR sub, DWORD o, REGSAM sam, PHKEY out) {
+    if (IsGameKey(k, sub)) return OpenGameKey(sub, out);
+    return o_RegOpenKeyExA(k, sub, o, sam, out);
+}
+static LONG WINAPI HkRegOpenKeyA(HKEY k, LPCSTR sub, PHKEY out) {
+    if (IsGameKey(k, sub)) return OpenGameKey(sub, out);
+    return o_RegOpenKeyA(k, sub, out);
+}
+static LONG WINAPI HkRegCreateKeyA(HKEY k, LPCSTR sub, PHKEY out) {
+    if (IsGameKey(k, sub)) return OpenGameKey(sub, out);
+    return o_RegCreateKeyA(k, sub, out);
+}
+static LONG WINAPI HkRegCloseKey(HKEY k) {
+    if (k == kFakeKey) return ERROR_SUCCESS;
+    return o_RegCloseKey(k);
+}
+static LONG WINAPI HkRegFlushKey(HKEY k) {
+    if (k == kFakeKey) return ERROR_SUCCESS;
+    return o_RegFlushKey(k);
+}
+
+// In the ini a DWORD is written "dword:N"; anything else is a string.
+static bool IniValue(const char* name, char* buf, DWORD cap) {
+    const char* kMissing = "\x01";
+    GetPrivateProfileStringA("Registry", name, kMissing, buf, cap, g_iniPath);
+    return strcmp(buf, kMissing) != 0;
+}
+static void IniStore(const char* name, DWORD type, const BYTE* data, DWORD size) {
+    char v[300];
+    if (type == REG_DWORD && size >= 4) snprintf(v, sizeof v, "dword:%lu", (unsigned long)*(const DWORD*)data);
+    else {
+        DWORD n = size < sizeof v - 1 ? size : (DWORD)sizeof v - 1;
+        memcpy(v, data, n); v[n] = 0;
+    }
+    WritePrivateProfileStringA("Registry", name, v, g_iniPath);
+}
+// A value the ini doesn't have yet, from the installer's key if there is one.
+static bool FromWindowsRegistry(const char* name) {
+    HKEY k;
+    if (o_RegOpenKeyExA(HKEY_LOCAL_MACHINE, g_realKeyPath, 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
+    BYTE data[300]; DWORD type = 0, size = sizeof data - 1;
+    LONG r = o_RegQueryValueExA(k, name, nullptr, &type, data, &size);
+    o_RegCloseKey(k);
+    if (r != ERROR_SUCCESS || (type != REG_SZ && type != REG_DWORD)) return false;
+    IniStore(name, type, data, size);
+    Logf("registry: %s taken from the Windows registry\n", name);
+    return true;
+}
+static LONG WINAPI HkRegQueryValueExA(HKEY k, LPCSTR name, LPDWORD res, LPDWORD type, LPBYTE data, LPDWORD size) {
+    if (k != kFakeKey) return o_RegQueryValueExA(k, name, res, type, data, size);
+    if (!name) return ERROR_FILE_NOT_FOUND;
+    char v[300];
+    if (!IniValue(name, v, sizeof v) && !(FromWindowsRegistry(name) && IniValue(name, v, sizeof v)))
+        return ERROR_FILE_NOT_FOUND;
+    DWORD t, n; BYTE out[300];
+    if (!_strnicmp(v, "dword:", 6)) { t = REG_DWORD; *(DWORD*)out = strtoul(v + 6, nullptr, 0); n = 4; }
+    else { t = REG_SZ; n = (DWORD)strlen(v) + 1; memcpy(out, v, n); }
+    if (type) *type = t;
+    if (!size) return data ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS;
+    if (!data) { *size = n; return ERROR_SUCCESS; }
+    if (*size < n) { *size = n; return ERROR_MORE_DATA; }
+    memcpy(data, out, n); *size = n;
+    return ERROR_SUCCESS;
+}
+static LONG WINAPI HkRegSetValueExA(HKEY k, LPCSTR name, DWORD res, DWORD type, const BYTE* data, DWORD size) {
+    if (k != kFakeKey) return o_RegSetValueExA(k, name, res, type, data, size);
+    if (!name || !data) return ERROR_INVALID_PARAMETER;
+    if (type != REG_SZ && type != REG_DWORD) return ERROR_INVALID_PARAMETER;
+    IniStore(name, type, data, size);
+    return ERROR_SUCCESS;
+}
+
+// The exe's import slots for ADVAPI32 (0x5B2000...).
+struct IatHook { DWORD slot; void* hook; void** orig; const char* name; };
+static IatHook g_regHooks[] = {
+    { 0x5B2000, (void*)&HkRegCreateKeyA,    (void**)&o_RegCreateKeyA,    "RegCreateKeyA" },
+    { 0x5B2004, (void*)&HkRegFlushKey,      (void**)&o_RegFlushKey,      "RegFlushKey" },
+    { 0x5B2008, (void*)&HkRegOpenKeyExA,    (void**)&o_RegOpenKeyExA,    "RegOpenKeyExA" },
+    { 0x5B200C, (void*)&HkRegCloseKey,      (void**)&o_RegCloseKey,      "RegCloseKey" },
+    { 0x5B2010, (void*)&HkRegOpenKeyA,      (void**)&o_RegOpenKeyA,      "RegOpenKeyA" },
+    { 0x5B2014, (void*)&HkRegQueryValueExA, (void**)&o_RegQueryValueExA, "RegQueryValueExA" },
+    { 0x5B2018, (void*)&HkRegSetValueExA,   (void**)&o_RegSetValueExA,   "RegSetValueExA" },
+};
+static bool HookRegistry() {
+    // each slot must already hold a resolved function (the exe check has
+    // already confirmed the import table's layout)
+    for (auto& h : g_regHooks) {
+        if (IsBadReadPtr((void*)h.slot, 4) || !*(void**)h.slot) {
+            Logf("registry: import slot 0x%06lX (%s) isn't resolved - left alone\n", (unsigned long)h.slot, h.name);
+            return false;
+        }
+    }
+    for (auto& h : g_regHooks) {
+        *h.orig = *(void**)h.slot;
+        WriteMem(h.slot, &h.hook, 4);
+    }
+    return true;
+}
+
+// ---- startup ---------------------------------------------------------------
+static bool IsSupportedExe() {
+    BYTE* base = (BYTE*)GetModuleHandleA(nullptr);
+    if ((DWORD)base != 0x400000) return false;
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+    return nt->FileHeader.TimeDateStamp == 0x393C2E8F && Matches(kInstallLoad, kInstallLoadBytes, sizeof kInstallLoadBytes);
+}
+
+static void Init() {
+    GetModuleFileNameA(nullptr, g_dir, MAX_PATH);
+    if (char* s = strrchr(g_dir, '\\')) s[1] = 0;
+    snprintf(g_iniPath, sizeof g_iniPath, "%sPUFrameFix.ini", g_dir);
+    g_cfg.logToFile = IniInt("logToFile", 1);
+    if (g_cfg.logToFile) {
+        char lp[MAX_PATH]; snprintf(lp, sizeof lp, "%sPUFrameFix.log", g_dir);
+        g_log = fopen(lp, "w");
+    }
+    Logf("PUFrameFix 0.1.0\n");
+    if (!IsSupportedExe()) { Logf("not the supported exe (3.50, timestamp 0x393C2E8F): nothing done\n"); return; }
+    g_cfg.portableInstall = IniInt("portableInstall", 1);
+    g_cfg.portableRegistry = IniInt("portableRegistry", 1);
+    if (g_cfg.portableInstall) {
+        SetCurrentDirectoryA(g_dir);
+        WriteJmp(kInstallLoad, (void*)&InstallLoad);
+        Logf("portableInstall: working folder %s; install.txt read by the mod\n", g_dir);
+    }
+    if (g_cfg.portableRegistry) {
+        if (HookRegistry()) Logf("portableRegistry: the game's settings key is PUFrameFix.ini [Registry]\n");
+    }
+}
+
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(inst);
+        Init();
+    }
+    return TRUE;
+}
