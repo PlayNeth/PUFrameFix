@@ -349,6 +349,25 @@ static void WriteCall(DWORD at, void* to) {
 // default is raised to audioRate (0: the game's 22050).
 static const DWORD kRateDefault = 0x58A5C2;       // mov word ptr [0x6B48DA], 0x5622
 static const BYTE  kRateDefaultBytes[] = { 0x66, 0xC7, 0x05, 0xDA, 0x48, 0x6B, 0x00, 0x22, 0x56 };
+// The game configures the library (0x4A66B0, at startup and when the sound
+// options change) from AUDIOQUALITY ([0x657C98]: 0 high, 1 medium, 2 low,
+// 3 the library's defaults), with the rate from a table (0x5B4AE4: 32000,
+// 22050, 16000), capped by the card. The configuration it passes to the
+// library (0x5656D0, called at 0x4A67EE; the rate is the word at +0x1A) gets
+// audioRate whatever the quality.
+typedef int (__cdecl *TSndConfig)(BYTE*);
+static const TSndConfig o_SndConfig = (TSndConfig)0x5656D0;
+static int __cdecl HkSndConfig(BYTE* cfg) {
+    WORD rate = *(WORD*)(cfg + 0x1A);
+    int q = *(int*)0x657C98;
+    if (g_cfg.audioRate > 0) {
+        WORD r = (WORD)(g_cfg.audioRate < 11025 ? 11025 : g_cfg.audioRate > 48000 ? 48000 : g_cfg.audioRate);
+        *(WORD*)(cfg + 0x1A) = r;
+        Logf("audio: quality %d (%s), the game's rate %u Hz - mixing at %u Hz\n", q,
+             q == 0 ? "high" : q == 1 ? "medium" : q == 2 ? "low" : "defaults", rate, r);
+    } else Logf("audio: quality %d, mixing at %u Hz\n", q, rate);
+    return o_SndConfig(cfg);
+}
 static void SetAudioRate() {
     int r = g_cfg.audioRate;
     if (r <= 0) return;
@@ -360,7 +379,9 @@ static void SetAudioRate() {
     }
     WORD w = (WORD)r;
     WriteMem(kRateDefault + 7, &w, 2);
-    Logf("audio: mixing at %d Hz (the game's default is 22050)\n", r);
+    static const BYTE kCfgCall[] = { 0xE8, 0xDD, 0xEE, 0x0B, 0x00 };
+    if (Matches(0x4A67EE, kCfgCall, sizeof kCfgCall)) WriteCall(0x4A67EE, (void*)&HkSndConfig);
+    else Logf("audio: 0x4A67EE isn't as expected - the quality settings keep their rates\n");
 }
 
 // ---- alternatePixelCenter --------------------------------------------------------
