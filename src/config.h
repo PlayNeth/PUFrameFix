@@ -1,0 +1,41 @@
+// What the other parts use from config.cpp.
+#pragma once
+#include "common.h"
+
+struct Config {
+    // [Frame rate]
+    int   interpolate      = 1;
+    int   preciseTicks     = 1;
+    int   targetFPS        = 0;     // 0 = no limiter (use vsync)
+    float interpDelay      = 1.0f;  // how far behind the newest step frames are shown (steps)
+    float maxStepDistance  = 10.0f; // metres per step; larger jumps are not blended
+    float maxStepAngle     = 90.0f; // degrees per step
+    // [Camera]: degrees added to the game's FOV
+    int   fovOffset        = 0;
+    int   fovOffsetInCar   = 0;     // camera type 0
+    int   fovOffsetBumper  = 0;     // type 1
+    int   fovOffsetChase   = 0;     // types 2 to 4
+    int   fovOffsetHeli    = 0;     // types 5 to 7
+    int   fovHotkeys       = 1;
+    int   fovKeyUp         = 0x77;  // F8
+    int   fovKeyDown       = 0x76;  // F7
+    int   fovKeyReset      = 0x75;  // F6
+    int   fovStep          = 1;
+    // [Graphics]
+    int   alternatePixelCenter = 1; // Direct3D: every pre-transformed vertex half a pixel up and left
+    // [Fixes]
+    int   fixHardwareDetection = 1; // CPU speed and memory sizes the game can count, TSC animations at their speed
+    // [Portable]
+    int   portableInstall  = 1;     // install.txt and fe.txt from the game's folder
+    int   portableRegistry = 1;     // the game's registry key kept in the ini's [Registry]
+    // [Advanced]
+    int   logToFile        = 1;
+    int   logEverySeconds  = 10;
+};
+extern Config g_cfg;
+extern char g_gameDir[MAX_PATH];    // the game's folder, with a closing backslash
+extern char g_iniPath[MAX_PATH];
+extern CRITICAL_SECTION g_iniLock;
+extern volatile LONG g_iniDirty;    // the FOV offsets changed: the writer thread saves them
+void LoadConfig();
+void ReplaceIniLine(const char* key, int value);

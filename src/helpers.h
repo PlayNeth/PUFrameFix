@@ -1,0 +1,16 @@
+// What the other parts use from helpers.cpp.
+#pragma once
+#include "common.h"
+
+bool Matches(DWORD addr, const BYTE* bytes, size_t n);
+void WriteMem(DWORD addr, const void* data, size_t n);
+void WriteJmp(DWORD at, void* to);
+void WriteCall(DWORD at, void* to);
+void PutRel(BYTE* p, DWORD at, BYTE op, DWORD to);   // E8/E9 rel32 into a buffer that goes to `at`
+
+// An import of the exe, by its slot's address.
+struct IatHook { DWORD slot; void* hook; void** orig; const char* name; };
+bool HookImports(IatHook* hooks, size_t n, const char* what);
+
+bool GameHasFocus();
+bool IsSupportedExe();
