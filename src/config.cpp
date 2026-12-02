@@ -74,12 +74,16 @@ static const char kIniText[] =
     "alternatePixelCenter=1\n"
     "\n"
     "\n"
-    "[Fixes]\n"
+    "[Widescreen]\n"
     "\n"
-    "; The game reads today's CPU speeds and memory sizes wrong and picks its lowest\n"
-    "; defaults (low audio quality, low textures), and the driver's gear-shift animation\n"
-    "; plays too fast. 0 = the game's own detection\n"
-    "fixHardwareDetection=1\n"
+    "; Master switch for the widescreen features (the ws... settings). The menus stay\n"
+    "; 640x480 (4:3); a race runs at the resolution picked in the game's options, which\n"
+    "; lists every resolution the renderer offers\n"
+    "widescreen=1\n"
+    "\n"
+    "; Race view: keep the 4:3 view's height and show more at the sides. 0 = the game\n"
+    "; stretches the 4:3 picture to the screen's width\n"
+    "wsFixFOV=1\n"
     "\n"
     "\n"
     "[Gameplay]\n"
@@ -88,6 +92,14 @@ static const char kIniText[] =
     "; Evolution), without unlocking them in Evolution first. Evolution and the save are\n"
     "; left as they are. 0 = the game's own\n"
     "unlockQuickRace=1\n"
+    "\n"
+    "\n"
+    "[Fixes]\n"
+    "\n"
+    "; The game reads today's CPU speeds and memory sizes wrong and picks its lowest\n"
+    "; defaults (low audio quality, low textures), and the driver's gear-shift animation\n"
+    "; plays too fast. 0 = the game's own detection\n"
+    "fixHardwareDetection=1\n"
     "\n"
     "\n"
     "[Portable]\n"
@@ -190,6 +202,8 @@ void LoadConfig() {
         else if (!_stricmp(key, "interpDelay"))          g_cfg.interpDelay = (float)atof(val);
         else if (!_stricmp(key, "maxStepDistance"))      g_cfg.maxStepDistance = (float)atof(val);
         else if (!_stricmp(key, "maxStepAngle"))         g_cfg.maxStepAngle = (float)atof(val);
+        else if (!_stricmp(key, "widescreen"))           g_cfg.widescreen = atoi(val);
+        else if (!_stricmp(key, "wsFixFOV"))             g_cfg.wsFixFOV = atoi(val);
         else if (!_stricmp(key, "fovOffset"))            g_cfg.fovOffset = atoi(val);
         else if (!_stricmp(key, "fovOffsetInCar"))       g_cfg.fovOffsetInCar = atoi(val);
         else if (!_stricmp(key, "fovOffsetBumper"))      g_cfg.fovOffsetBumper = atoi(val);

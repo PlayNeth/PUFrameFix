@@ -27,6 +27,7 @@
 //                 (fixHardwareDetection).
 //  - pixelcenter: 2D vertices half a pixel up and left at the Direct3D device
 //                 (alternatePixelCenter).
+//  - widescreen:  Hor+ in races (widescreen, wsFixFOV).
 //  - fov:         per-camera FOV offsets and hotkeys.
 //  - timing:      clocks, waiting, and the precise 128 Hz timer (preciseTicks).
 //  - interp:      the interpolated frames (interpolate, targetFPS, interpDelay,
@@ -50,6 +51,7 @@
 #include "src/interp.h"
 #include "src/crashlog.h"
 #include "src/unlocks.h"
+#include "src/widescreen.h"
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
@@ -63,6 +65,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         InstallHardwareFix();
         InstallPixelCenter();
         InstallFov();
+        InstallWidescreen();
         InstallPreciseTicks();
         InstallInterpolation();
         InstallPortable();

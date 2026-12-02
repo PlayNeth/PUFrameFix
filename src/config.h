@@ -10,6 +10,9 @@ struct Config {
     float interpDelay      = 1.0f;  // how far behind the newest step frames are shown (steps)
     float maxStepDistance  = 10.0f; // metres per step; larger jumps are not blended
     float maxStepAngle     = 90.0f; // degrees per step
+    // [Widescreen]
+    int   widescreen       = 1;     // master switch for the ws... settings
+    int   wsFixFOV         = 1;     // Hor+: races keep the 4:3 view's height and show more at the sides
     // [Camera]: degrees added to the game's FOV
     int   fovOffset        = 0;
     int   fovOffsetInCar   = 0;     // camera type 0
