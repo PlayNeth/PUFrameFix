@@ -17,6 +17,7 @@ struct Config {
     int   wsMenuResolution = 1;     // 1 = the race's resolution, 2 = the desktop's
     int   wsRaceWidth      = 0;     // the race resolution last used (kept by the mod)
     int   wsRaceHeight     = 0;
+    int   wsRaceDepth      = 0;
     // [Camera]: degrees added to the game's FOV
     int   fovOffset        = 0;
     int   fovOffsetInCar   = 0;     // camera type 0

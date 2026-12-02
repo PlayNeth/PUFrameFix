@@ -95,10 +95,11 @@ static const char kIniText[] =
     "; options (at startup, the one used last time), 2 = the desktop's\n"
     "wsMenuResolution=1\n"
     "\n"
-    "; The race resolution last used, kept here by PUFrameFix for the menus at startup.\n"
-    "; 0 = none yet\n"
+    "; The race resolution last used (and its colour depth), kept here by PUFrameFix: the\n"
+    "; game itself starts at 640x480 each time. 0 = none yet\n"
     "wsRaceWidth=0\n"
     "wsRaceHeight=0\n"
+    "wsRaceDepth=0\n"
     "\n"
     "\n"
     "[Gameplay]\n"
@@ -223,6 +224,7 @@ void LoadConfig() {
         else if (!_stricmp(key, "wsMenuResolution"))     g_cfg.wsMenuResolution = atoi(val);
         else if (!_stricmp(key, "wsRaceWidth"))          g_cfg.wsRaceWidth = atoi(val);
         else if (!_stricmp(key, "wsRaceHeight"))         g_cfg.wsRaceHeight = atoi(val);
+        else if (!_stricmp(key, "wsRaceDepth"))          g_cfg.wsRaceDepth = atoi(val);
         else if (!_stricmp(key, "fovOffset"))            g_cfg.fovOffset = atoi(val);
         else if (!_stricmp(key, "fovOffsetInCar"))       g_cfg.fovOffsetInCar = atoi(val);
         else if (!_stricmp(key, "fovOffsetBumper"))      g_cfg.fovOffsetBumper = atoi(val);

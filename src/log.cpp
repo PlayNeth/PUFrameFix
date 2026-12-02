@@ -75,6 +75,7 @@ static DWORD WINAPI WriterThread(LPVOID) {
             ReplaceIniLine("fovOffsetHeli", g_cfg.fovOffsetHeli);
             ReplaceIniLine("wsRaceWidth", g_cfg.wsRaceWidth);
             ReplaceIniLine("wsRaceHeight", g_cfg.wsRaceHeight);
+            ReplaceIniLine("wsRaceDepth", g_cfg.wsRaceDepth);
         }
     }
 }

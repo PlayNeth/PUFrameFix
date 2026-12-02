@@ -22,8 +22,9 @@
 // on drawing in 640x480. Every draw, clip rectangle and clear of the menus is
 // then mapped to a 4:3 area in the middle of the screen (1) or to the whole
 // screen (2), with the rest cleared black. Before the first race the
-// resolution kept in the ini from last time is used (wsRaceWidth and
-// wsRaceHeight, written by the mod after each race's mode is set), or the
+// resolution kept in the ini from last time is used (wsRaceWidth,
+// wsRaceHeight and wsRaceDepth, written by the mod after each race's mode is
+// set; it's also put back in the options, see RestoreRaceResolution), or the
 // desktop's with wsMenuResolution=2.
 //
 // The race view: a view (0x466F30, and 0x467120 for the sky's passes) hands
@@ -44,7 +45,7 @@
 static const DWORD kProjCalls[] = { 0x46700C, 0x467162 };
 static const BYTE  kProjCallBytes[2][5] = { { 0xE8, 0x9F, 0x21, 0x0D, 0x00 }, { 0xE8, 0x49, 0x20, 0x0D, 0x00 } };
 static const DWORD kScreenW = 0x619784, kScreenH = 0x619788;
-static const DWORD kRaceW = 0x657A48, kRaceH = 0x657A4C;
+static const DWORD kRaceW = 0x657A48, kRaceH = 0x657A4C, kRaceDepth = 0x657A50;
 static const DWORD kFeModeCalls[] = { 0x4D3440, 0x4DD61F, 0x4DD71F };
 static const BYTE  kFeModeBytes[3][5] = { { 0xE8, 0x7B, 0x4B, 0xF9, 0xFF }, { 0xE8, 0x9C, 0xA9, 0xF8, 0xFF },
                                           { 0xE8, 0x9C, 0xA8, 0xF8, 0xFF } };
@@ -108,8 +109,23 @@ static int PickMode(int asked) {
     if (t != lastLogged) { lastLogged = t; Logf("widescreen: menus at %dx%d: mode %d\n", g_wantW, g_wantH, t); }
     return t;
 }
+// The game doesn't keep the race resolution: WIDTH, HEIGHT and DEPTH come from
+// fe.txt (640x480, 16 bit) at each start, and the registry's "Thrash
+// Resolution" is only read. So at the first menus the one kept in the ini is
+// put back, if the renderer has that mode.
+static void RestoreRaceResolution() {
+    int w = g_cfg.wsRaceWidth, h = g_cfg.wsRaceHeight, d = g_cfg.wsRaceDepth > 16 ? 32 : 16;
+    if (w <= 0 || h <= 0 || (*(int*)kRaceW == w && *(int*)kRaceH == h && *(int*)kRaceDepth == d)) return;
+    int m = FindMode(w, h, d);
+    const int* row = m > 0 ? ModeRow(m) : nullptr;
+    if (!row) { Logf("widescreen: the race resolution kept (%dx%d) isn't one of the renderer's modes\n", w, h); return; }
+    *(int*)kRaceW = w; *(int*)kRaceH = h; *(int*)kRaceDepth = row[2] > 16 ? 32 : 16;
+    Logf("widescreen: race resolution put back to %dx%d, %d bit\n", w, h, *(int*)kRaceDepth);
+}
 extern "C" void __cdecl WsBeforeFe() {
     g_feCall = true; g_wantW = g_wantH = 0;
+    static bool first = true;
+    if (first) { first = false; if (g_dx7z) RestoreRaceResolution(); }
     if (!g_cfg.wsMenus || !g_dx7z) return;
     int w = 0, h = 0;
     if (g_cfg.wsMenuResolution == 2) { w = g_dispW; h = g_dispH; }
@@ -137,9 +153,9 @@ extern "C" void __cdecl WsAfterFe() {
 }
 extern "C" void __cdecl WsBeforeRace() { g_feCall = false; g_mapOn = false; }
 extern "C" void __cdecl WsAfterRace() {
-    int W = *(int*)kScreenW, H = *(int*)kScreenH;
-    if (W > 0 && H > 0 && (W != g_cfg.wsRaceWidth || H != g_cfg.wsRaceHeight)) {
-        g_cfg.wsRaceWidth = W; g_cfg.wsRaceHeight = H;
+    int W = *(int*)kScreenW, H = *(int*)kScreenH, D = *(int*)kRaceDepth > 16 ? 32 : 16;
+    if (W > 0 && H > 0 && (W != g_cfg.wsRaceWidth || H != g_cfg.wsRaceHeight || D != g_cfg.wsRaceDepth)) {
+        g_cfg.wsRaceWidth = W; g_cfg.wsRaceHeight = H; g_cfg.wsRaceDepth = D;
         InterlockedExchange(&g_iniDirty, 1);      // saved by the writer thread
     }
 }
