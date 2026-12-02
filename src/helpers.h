@@ -10,7 +10,8 @@ void PutRel(BYTE* p, DWORD at, BYTE op, DWORD to);   // E8/E9 rel32 into a buffe
 
 // An import of the exe, by its slot's address.
 struct IatHook { DWORD slot; void* hook; void** orig; const char* name; };
+DWORD FindImportSlot(const char* name);
 bool HookImports(IatHook* hooks, size_t n, const char* what);
 
 bool GameHasFocus();
-bool IsSupportedExe();
+bool CheckExe();    // logs which exe it is; false = leave the game alone

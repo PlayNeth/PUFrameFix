@@ -18,7 +18,8 @@
 // install.txt in the game's folder, or from the full install's own list when
 // there's none. The working folder is set to the game's folder at startup,
 // since the paths are relative to it.
-static const DWORD kInstallLoad = 0x4B6FF0;       // the game's install.txt reader (checked by IsSupportedExe)
+static const DWORD kInstallLoad = 0x4B6FF0;       // the game's install.txt reader
+static const BYTE  kInstallLoadBytes[] = { 0x56, 0x57, 0x6A, 0x00, 0x68, 0x08, 0x6F, 0x5D, 0x00, 0xE8 };
 static char** const g_installLines = (char**)0x65B2A0;   // 60 pointers
 static void** const g_installBuf = (void**)0x65B29C;     // freed at shutdown (0x4B7070) when set
 static const int kInstallLines = 60;
@@ -274,7 +275,9 @@ asm(".text\n"
     "    ret\n");
 
 void InstallPortable() {
-    if (g_cfg.portableInstall) {
+    if (g_cfg.portableInstall && !Matches(kInstallLoad, kInstallLoadBytes, sizeof kInstallLoadBytes))
+        Logf("portableInstall: 0x%06lX isn't as expected - left to the game\n", (unsigned long)kInstallLoad);
+    else if (g_cfg.portableInstall) {
         SetCurrentDirectoryA(g_gameDir);
         WriteJmp(kInstallLoad, (void*)&InstallLoad);
         EnsureFeTxt();

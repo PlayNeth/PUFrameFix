@@ -3,8 +3,9 @@
 // for Speed: Porsche Unleashed (PC).
 //
 // Supported exe: the 3.50 patch's game, unprotected (PE timestamp 0x393C2E8F,
-// image base 0x400000). Every patch site is byte-checked first; on any other
-// exe the ASI does nothing.
+// image base 0x400000). Every patch site is byte-checked first, and the
+// imports are found by name. On any other exe the ASI does nothing, unless
+// exeCheck=0 (then each site's own check still decides).
 //
 // How the game keeps time (race loop 0x4152E0):
 //  - The sound library's 128 Hz timer (0x565030: a chain of one-shot
@@ -55,7 +56,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         QueryPerformanceFrequency(&g_qpf);
         LoadConfig();
         OpenLog();
-        if (!IsSupportedExe()) { Logf("not the supported exe (3.50, timestamp 0x393C2E8F): nothing done\n"); return TRUE; }
+        if (!CheckExe()) return TRUE;
         InstallCrashLog();
         InstallHardwareFix();
         InstallPixelCenter();

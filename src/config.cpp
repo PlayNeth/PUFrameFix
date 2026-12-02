@@ -96,6 +96,12 @@ static const char kIniText[] =
     "\n"
     "[Advanced]\n"
     "\n"
+    "; 1 = if the game's exe isn't the one this mod was made for (3.50, unprotected), the\n"
+    "; mod turns itself off. 0 = patch anyway (only for a modified exe you know is the same\n"
+    "; version): each patch site is still checked, and one that differs is left alone and\n"
+    "; written to the log\n"
+    "exeCheck=1\n"
+    "\n"
     "; Write PUFrameFix.log next to this file (what was patched, and frame statistics\n"
     "; every logEverySeconds seconds). Send it along when reporting a problem\n"
     "logToFile=1\n"
@@ -190,6 +196,7 @@ void LoadConfig() {
         else if (!_stricmp(key, "fixHardwareDetection")) g_cfg.fixHardwareDetection = atoi(val);
         else if (!_stricmp(key, "portableInstall"))      g_cfg.portableInstall = atoi(val);
         else if (!_stricmp(key, "portableRegistry"))     g_cfg.portableRegistry = atoi(val);
+        else if (!_stricmp(key, "exeCheck"))             g_cfg.exeCheck = atoi(val);
         else if (!_stricmp(key, "logToFile"))            g_cfg.logToFile = atoi(val);
         else if (!_stricmp(key, "logEverySeconds"))      g_cfg.logEverySeconds = atoi(val);
     }

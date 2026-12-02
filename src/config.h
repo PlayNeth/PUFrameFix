@@ -29,6 +29,7 @@ struct Config {
     int   portableInstall  = 1;     // install.txt and fe.txt from the game's folder
     int   portableRegistry = 1;     // the game's registry key kept in the ini's [Registry]
     // [Advanced]
+    int   exeCheck         = 1;     // 1 = off on another exe, 0 = patch anyway (sites still checked)
     int   logToFile        = 1;
     int   logEverySeconds  = 10;
 };

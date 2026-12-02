@@ -47,7 +47,6 @@ void WaitUntil(HANDLE timer, LONGLONG deadline) {
 static const DWORD kTimerCallback = 0x564EB0;   // TIMECALLBACK (stdcall, ret 0x14)
 static const BYTE  kTimerCallbackBytes[] = { 0xA1, 0xF8, 0x5B, 0x6A, 0x00, 0x8B, 0x0D, 0x00, 0x5C, 0x6A, 0x00, 0x03 };
 static const DWORD kTimerPeriod = 0x6A5BF8;
-static const DWORD kIatSetEvent = 0x5B2348, kIatKillEvent = 0x5B2344;
 typedef MMRESULT (WINAPI* timeSetEvent_t)(UINT, UINT, LPTIMECALLBACK, DWORD_PTR, UINT);
 typedef MMRESULT (WINAPI* timeKillEvent_t)(UINT);
 static timeSetEvent_t o_timeSetEvent;
@@ -56,6 +55,7 @@ static const UINT kFakeTimerId = 0x50554646;
 static HANDLE g_tickWake = nullptr;
 static volatile LONG g_tickArmed = 0, g_tickFirstDelay = 0;
 volatile LONG g_tickFires = 0, g_tickResyncs = 0;
+bool g_preciseTicksOn = false;
 
 LONGLONG TickPeriodQpc() {
     DWORD fx = *(DWORD*)kTimerPeriod;
@@ -94,20 +94,17 @@ static MMRESULT WINAPI HkTimeKillEvent(UINT id) {
 }
 void InstallPreciseTicks() {
     if (!g_cfg.preciseTicks) { Logf("precise ticks: off (the game's timer)\n"); return; }
-    // (The slots are the exe's winmm imports; ones another hook already holds are used as they are.)
-    void* realSet = IsBadReadPtr((void*)kIatSetEvent, 4) ? nullptr : *(void**)kIatSetEvent;
-    void* realKill = IsBadReadPtr((void*)kIatKillEvent, 4) ? nullptr : *(void**)kIatKillEvent;
-    if (!Matches(kTimerCallback, kTimerCallbackBytes, sizeof kTimerCallbackBytes) || !realSet || !realKill) {
-        Logf("precise ticks: NOT installed (the timer or its imports aren't as expected)\n");
+    if (!Matches(kTimerCallback, kTimerCallbackBytes, sizeof kTimerCallbackBytes)) {
+        Logf("precise ticks: NOT installed (the timer callback isn't as expected)\n");
         return;
     }
     g_tickWake = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     HANDLE t = g_tickWake ? CreateThread(nullptr, 0, TickThread, nullptr, 0, nullptr) : nullptr;
     if (!t) { Logf("precise ticks: NOT installed (no thread)\n"); return; }
     CloseHandle(t);
-    o_timeSetEvent = (timeSetEvent_t)realSet;
-    o_timeKillEvent = (timeKillEvent_t)realKill;
-    void* h = (void*)&HkTimeSetEvent; WriteMem(kIatSetEvent, &h, 4);
-    h = (void*)&HkTimeKillEvent;      WriteMem(kIatKillEvent, &h, 4);
+    IatHook mm[] = { { 0x5B2348, (void*)&HkTimeSetEvent,  (void**)&o_timeSetEvent,  "timeSetEvent" },
+                     { 0x5B2344, (void*)&HkTimeKillEvent, (void**)&o_timeKillEvent, "timeKillEvent" } };
+    if (!HookImports(mm, 2, "precise ticks")) return;   // (the thread just waits, never armed)
+    g_preciseTicksOn = true;
     Logf("precise ticks: on (%.4f ms a tick)\n", (double)TickPeriodQpc() * 1000.0 / (double)g_qpf.QuadPart);
 }

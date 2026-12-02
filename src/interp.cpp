@@ -29,8 +29,9 @@
 // by the display (or targetFPS).
 //
 // Differences from HS:
-//  - The step period is measured from the steps' arrival times: the timer
-//    asks for 128 Hz but runs on whole milliseconds.
+//  - With preciseTicks the step period is two of the timer's ticks. Without
+//    it, it's measured from the steps' arrival times: the game's timer asks
+//    for 128 Hz but runs on whole milliseconds.
 //  - The in-car camera turns its own matrix while it's drawn (0x465030, and
 //    0x464BF0 with flag 8), so the cameras are always put back after a frame,
 //    blended or not, else a second frame without a step would turn it again.
@@ -127,8 +128,10 @@ extern "C" void __cdecl OnSimStep() {
     if (g_ringN < kRing) g_ringN++;
     g_steps++;
 
-    // The period: measured over at least 128 steps, then followed.
-    if (!g_rateT || idx < g_rateStep) { g_rateT = now; g_rateStep = idx; }
+    // The period: with precise ticks it's exactly two of the game's ticks;
+    // otherwise it's measured over at least 128 steps, then followed.
+    if (g_preciseTicksOn) g_stepQpc = 2.0 * (double)TickPeriodQpc();
+    else if (!g_rateT || idx < g_rateStep) { g_rateT = now; g_rateStep = idx; }
     else if (idx - g_rateStep >= 128) {
         double p = (double)(now - g_rateT) / (double)(idx - g_rateStep);
         double nominal = (double)g_qpf.QuadPart / 64.0;
@@ -365,7 +368,7 @@ void InstallInterpolation() {
               Matches(kCallRender, kCallRenderBytes, 5) && Matches(kNoNewFrame, kNoNewFrameBytes, 6);
     for (int i = 0; i < 3; i++) ok = ok && Matches(kCamOnly[i], kCamOnlyBytes[i], 5);
     if (!ok) { Logf("interpolation: NOT installed (the race loop isn't as expected)\n"); return; }
-    g_stepQpc = (double)g_qpf.QuadPart / 64.0;
+    g_stepQpc = 2.0 * (double)TickPeriodQpc();    // (1/64 s until the game sets its period)
     g_limTimer = CreateHiResTimer();
     WriteCall(kCallStep1, (void*)&StepStub);
     WriteCall(kCallStep2, (void*)&StepStub);

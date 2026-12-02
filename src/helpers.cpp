@@ -1,6 +1,7 @@
 #include "common.h"
 #include "helpers.h"
 #include "log.h"
+#include "config.h"
 
 // ---------------------------------------------------------------------------
 // Patching
@@ -31,14 +32,41 @@ void WriteCall(DWORD at, void* to) {
     WriteMem(at, c, 5);
 }
 
-// Every slot must already hold a resolved function, or none is changed.
+// The exe's import slot for a function, found by its name in the import table
+// (any DLL). 0 if the exe doesn't import it by name.
+DWORD FindImportSlot(const char* name) {
+    BYTE* base = (BYTE*)GetModuleHandleA(nullptr);
+    auto nt = (PIMAGE_NT_HEADERS)(base + ((PIMAGE_DOS_HEADER)base)->e_lfanew);
+    DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+    if (!rva) return 0;
+    for (auto imp = (PIMAGE_IMPORT_DESCRIPTOR)(base + rva); imp->Name; ++imp) {
+        auto th = (PIMAGE_THUNK_DATA)(base + imp->FirstThunk);
+        auto on = (PIMAGE_THUNK_DATA)(base + (imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk));
+        for (; th->u1.Function; ++th, ++on) {
+            if (IMAGE_SNAP_BY_ORDINAL(on->u1.Ordinal)) continue;
+            auto nm = (PIMAGE_IMPORT_BY_NAME)(base + on->u1.AddressOfData);
+            if (!strcmp((const char*)nm->Name, name)) return (DWORD)&th->u1.Function;
+        }
+    }
+    return 0;
+}
+
+// Each slot is looked up by the function's name (the address given is the
+// 3.50 exe's, logged if it differs). Every one must be found and already hold
+// a resolved function, or none is changed.
 bool HookImports(IatHook* hooks, size_t n, const char* what) {
-    for (size_t i = 0; i < n; i++)
-        if (IsBadReadPtr((void*)hooks[i].slot, 4) || !*(void**)hooks[i].slot) {
-            Logf("%s: import slot 0x%06lX (%s) isn't resolved - left alone\n", what,
-                 (unsigned long)hooks[i].slot, hooks[i].name);
+    for (size_t i = 0; i < n; i++) {
+        DWORD slot = FindImportSlot(hooks[i].name);
+        if (!slot || IsBadReadPtr((void*)slot, 4) || !*(void**)slot) {
+            Logf("%s: the exe's import of %s wasn't found - left alone\n", what, hooks[i].name);
             return false;
         }
+        if (slot != hooks[i].slot) {
+            Logf("%s: %s imported at 0x%06lX (0x%06lX in 3.50)\n", what, hooks[i].name,
+                 (unsigned long)slot, (unsigned long)hooks[i].slot);
+            hooks[i].slot = slot;
+        }
+    }
     for (size_t i = 0; i < n; i++) {
         *hooks[i].orig = *(void**)hooks[i].slot;
         WriteMem(hooks[i].slot, &hooks[i].hook, 4);
@@ -52,12 +80,26 @@ bool GameHasFocus() {
     return pid == GetCurrentProcessId();
 }
 
-// The 3.50 patch's game, unprotected: PE timestamp 0x393C2E8F, image base
-// 0x400000, and the install.txt reader where it should be.
-bool IsSupportedExe() {
-    static const BYTE kInstallLoadBytes[] = { 0x56, 0x57, 0x6A, 0x00, 0x68, 0x08, 0x6F, 0x5D, 0x00, 0xE8 };
+// The supported exe is the 3.50 patch's game, unprotected: PE timestamp
+// 0x393C2E8F, image base 0x400000. With another timestamp the mod is off,
+// unless exeCheck=0: then it patches anyway, and each patch site is still
+// byte-checked on its own (a site that differs is logged and left alone). Any
+// other image base is never patched, since every address would be wrong.
+bool CheckExe() {
     BYTE* base = (BYTE*)GetModuleHandleA(nullptr);
-    if ((DWORD)base != 0x400000) return false;
+    if ((DWORD)base != 0x400000) {
+        Logf("exe: image base 0x%08lX, not 0x400000 - nothing done\n", (unsigned long)base);
+        return false;
+    }
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
-    return nt->FileHeader.TimeDateStamp == 0x393C2E8F && Matches(0x4B6FF0, kInstallLoadBytes, sizeof kInstallLoadBytes);
+    DWORD ts = nt->FileHeader.TimeDateStamp;
+    if (ts == 0x393C2E8F) { Logf("exe: 3.50, unprotected (timestamp 0x393C2E8F)\n"); return true; }
+    if (g_cfg.exeCheck) {
+        Logf("exe: timestamp 0x%08lX, not the supported 3.50 (0x393C2E8F) - nothing done (exeCheck=0 patches anyway)\n",
+             (unsigned long)ts);
+        return false;
+    }
+    Logf("exe: timestamp 0x%08lX, not the supported 3.50 (0x393C2E8F) - patching anyway (exeCheck=0); "
+         "each patch site is still checked\n", (unsigned long)ts);
+    return true;
 }
