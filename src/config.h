@@ -13,6 +13,10 @@ struct Config {
     // [Widescreen]
     int   widescreen       = 1;     // master switch for the ws... settings
     int   wsFixFOV         = 1;     // Hor+: races keep the 4:3 view's height and show more at the sides
+    int   wsMenus          = 1;     // menus at the race's resolution: 1 = 4:3 in the middle, 2 = stretched, 0 = 640x480
+    int   wsMenuResolution = 1;     // 1 = the race's resolution, 2 = the desktop's
+    int   wsRaceWidth      = 0;     // the race resolution last used (kept by the mod)
+    int   wsRaceHeight     = 0;
     // [Camera]: degrees added to the game's FOV
     int   fovOffset        = 0;
     int   fovOffsetInCar   = 0;     // camera type 0
@@ -42,6 +46,6 @@ extern Config g_cfg;
 extern char g_gameDir[MAX_PATH];    // the game's folder, with a closing backslash
 extern char g_iniPath[MAX_PATH];
 extern CRITICAL_SECTION g_iniLock;
-extern volatile LONG g_iniDirty;    // the FOV offsets changed: the writer thread saves them
+extern volatile LONG g_iniDirty;    // the FOV offsets or the race resolution changed: the writer thread saves them
 void LoadConfig();
 void ReplaceIniLine(const char* key, int value);

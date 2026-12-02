@@ -25,9 +25,10 @@
 //                 renderer default (portableInstall, portableRegistry).
 //  - hardware:    CPU speed and memory sizes, TSC-timed animations
 //                 (fixHardwareDetection).
-//  - pixelcenter: 2D vertices half a pixel up and left at the Direct3D device
-//                 (alternatePixelCenter).
-//  - widescreen:  Hor+ in races (widescreen, wsFixFOV).
+//  - renderer:    the driver and its Direct3D device: 2D vertices half a pixel
+//                 up and left (alternatePixelCenter), the menus' mapping.
+//  - widescreen:  Hor+ in races, menus at the race's resolution (widescreen,
+//                 wsFixFOV, wsMenus...).
 //  - fov:         per-camera FOV offsets and hotkeys.
 //  - timing:      clocks, waiting, and the precise 128 Hz timer (preciseTicks).
 //  - interp:      the interpolated frames (interpolate, targetFPS, interpDelay,
@@ -46,7 +47,7 @@
 #include "src/timing.h"
 #include "src/portable.h"
 #include "src/hardware.h"
-#include "src/pixelcenter.h"
+#include "src/renderer.h"
 #include "src/fov.h"
 #include "src/interp.h"
 #include "src/crashlog.h"
@@ -63,7 +64,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         if (!CheckExe()) return TRUE;
         InstallCrashLog();
         InstallHardwareFix();
-        InstallPixelCenter();
+        InstallRenderer();
         InstallFov();
         InstallWidescreen();
         InstallPreciseTicks();

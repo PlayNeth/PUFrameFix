@@ -85,6 +85,21 @@ static const char kIniText[] =
     "; stretches the 4:3 picture to the screen's width\n"
     "wsFixFOV=1\n"
     "\n"
+    "; Menus (they are 640x480 pictures):\n"
+    ";   1 = in 4:3 proportions in the middle of the screen\n"
+    ";   2 = stretched to the screen\n"
+    ";   0 = the game's own: the display switches to 640x480 for the menus\n"
+    "wsMenus=1\n"
+    "\n"
+    "; Which resolution the menus use with wsMenus on: 1 = the one chosen in the game's\n"
+    "; options (at startup, the one used last time), 2 = the desktop's\n"
+    "wsMenuResolution=1\n"
+    "\n"
+    "; The race resolution last used, kept here by PUFrameFix for the menus at startup.\n"
+    "; 0 = none yet\n"
+    "wsRaceWidth=0\n"
+    "wsRaceHeight=0\n"
+    "\n"
     "\n"
     "[Gameplay]\n"
     "\n"
@@ -204,6 +219,10 @@ void LoadConfig() {
         else if (!_stricmp(key, "maxStepAngle"))         g_cfg.maxStepAngle = (float)atof(val);
         else if (!_stricmp(key, "widescreen"))           g_cfg.widescreen = atoi(val);
         else if (!_stricmp(key, "wsFixFOV"))             g_cfg.wsFixFOV = atoi(val);
+        else if (!_stricmp(key, "wsMenus"))              g_cfg.wsMenus = atoi(val);
+        else if (!_stricmp(key, "wsMenuResolution"))     g_cfg.wsMenuResolution = atoi(val);
+        else if (!_stricmp(key, "wsRaceWidth"))          g_cfg.wsRaceWidth = atoi(val);
+        else if (!_stricmp(key, "wsRaceHeight"))         g_cfg.wsRaceHeight = atoi(val);
         else if (!_stricmp(key, "fovOffset"))            g_cfg.fovOffset = atoi(val);
         else if (!_stricmp(key, "fovOffsetInCar"))       g_cfg.fovOffsetInCar = atoi(val);
         else if (!_stricmp(key, "fovOffsetBumper"))      g_cfg.fovOffsetBumper = atoi(val);

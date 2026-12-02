@@ -59,8 +59,8 @@ static void DrainLogQueue() {
     }
 }
 
-// Writes queued log lines and saves the FOV hotkeys' results, off the game's
-// threads.
+// Writes queued log lines and saves the FOV hotkeys' results and the race
+// resolution, off the game's threads.
 static DWORD WINAPI WriterThread(LPVOID) {
     for (;;) {
         WaitForSingleObject(g_qEvent, 1000);
@@ -73,6 +73,8 @@ static DWORD WINAPI WriterThread(LPVOID) {
             ReplaceIniLine("fovOffsetBumper", g_cfg.fovOffsetBumper);
             ReplaceIniLine("fovOffsetChase", g_cfg.fovOffsetChase);
             ReplaceIniLine("fovOffsetHeli", g_cfg.fovOffsetHeli);
+            ReplaceIniLine("wsRaceWidth", g_cfg.wsRaceWidth);
+            ReplaceIniLine("wsRaceHeight", g_cfg.wsRaceHeight);
         }
     }
 }

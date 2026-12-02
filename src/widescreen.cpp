@@ -3,14 +3,28 @@
 #include "config.h"
 #include "log.h"
 #include "helpers.h"
+#include "renderer.h"
 
 // ---------------------------------------------------------------------------
 // Widescreen
 // ---------------------------------------------------------------------------
-// The menus always run at 640x480 and are left as they are (4:3). A race runs
-// at the resolution picked in the options (WIDTH x HEIGHT, set at 0x41562E),
-// whose list (0x4BC710, from the renderer's modes through 0x44E780) has no
-// shape test: any mode of at least 640x480 that fits in video memory.
+// A race runs at the resolution picked in the options (WIDTH x HEIGHT,
+// [0x657A48] x [0x657A4C], depth [0x657A50]; set through 0x467FC0 at 0x41562E
+// and 0x4B6CB9), whose list (0x4BC710, from the renderer's modes through
+// 0x44E780) has no shape test: any mode of at least 640x480 that fits in video
+// memory. The menus set 640x480, 16 bit (0x467FC0 at 0x4D3440, 0x4DD61F and
+// 0x4DD71F; the first is also the menus during a race, from 0x4155B4).
+//
+// wsMenus: the menus stay in the race's resolution, as in HSFrameFix. While
+// the game sets its menu mode, the renderer is given the mode of the race's
+// size instead (of the menus' depth where there is one; renderer.cpp), and
+// the game, which reads the size from the mode it asked for (0x44EBF0), goes
+// on drawing in 640x480. Every draw, clip rectangle and clear of the menus is
+// then mapped to a 4:3 area in the middle of the screen (1) or to the whole
+// screen (2), with the rest cleared black. Before the first race the
+// resolution kept in the ini from last time is used (wsRaceWidth and
+// wsRaceHeight, written by the mod after each race's mode is set), or the
+// desktop's with wsMenuResolution=2.
 //
 // The race view: a view (0x466F30, and 0x467120 for the sky's passes) hands
 // the projection (0x5391B0, thiscall: fov, aspect, near, far) its whole
@@ -30,6 +44,12 @@
 static const DWORD kProjCalls[] = { 0x46700C, 0x467162 };
 static const BYTE  kProjCallBytes[2][5] = { { 0xE8, 0x9F, 0x21, 0x0D, 0x00 }, { 0xE8, 0x49, 0x20, 0x0D, 0x00 } };
 static const DWORD kScreenW = 0x619784, kScreenH = 0x619788;
+static const DWORD kRaceW = 0x657A48, kRaceH = 0x657A4C;
+static const DWORD kFeModeCalls[] = { 0x4D3440, 0x4DD61F, 0x4DD71F };
+static const BYTE  kFeModeBytes[3][5] = { { 0xE8, 0x7B, 0x4B, 0xF9, 0xFF }, { 0xE8, 0x9C, 0xA9, 0xF8, 0xFF },
+                                          { 0xE8, 0x9C, 0xA8, 0xF8, 0xFF } };
+static const DWORD kRaceModeCalls[] = { 0x41562E, 0x4B6CB9 };
+static const BYTE  kRaceModeBytes[2][5] = { { 0xE8, 0x8D, 0x29, 0x05, 0x00 }, { 0xE8, 0x02, 0x13, 0xFB, 0xFF } };
 
 extern "C" { DWORD g_fnProjection = 0x5391B0; }
 
@@ -63,6 +83,96 @@ asm(".text\n"
     "    pop %ecx\n"
     "    jmp *_g_fnProjection\n");
 
+// ---- the menus ---------------------------------------------------------------
+extern "C" { DWORD g_fnSetVideo = 0x467FC0, g_wsRet = 0; }
+static bool g_feCall = false;
+static int  g_wantW = 0, g_wantH = 0;           // the menus' size wanted for this mode change (0: the game's)
+static int  g_dispW = 0, g_dispH = 0;           // the desktop at startup
+
+// The mode of that size, of the same depth as the one asked for if there is one.
+static int FindMode(int w, int h, int bpp) {
+    int n = ModeCount(), first = 0;
+    for (int i = 1; i <= n; i++) {
+        const int* m = ModeRow(i);
+        if (!m || m[0] != w || m[1] != h) continue;
+        if ((m[2] > 16) == (bpp > 16)) return i;
+        if (!first) first = i;
+    }
+    return first;
+}
+static int PickMode(int asked) {
+    if (!g_feCall || g_wantW <= 0) return 0;
+    const int* a = ModeRow(asked);
+    int t = FindMode(g_wantW, g_wantH, a ? a[2] : 16);
+    static int lastLogged = -1;
+    if (t != lastLogged) { lastLogged = t; Logf("widescreen: menus at %dx%d: mode %d\n", g_wantW, g_wantH, t); }
+    return t;
+}
+extern "C" void __cdecl WsBeforeFe() {
+    g_feCall = true; g_wantW = g_wantH = 0;
+    if (!g_cfg.wsMenus || !g_dx7z) return;
+    int w = 0, h = 0;
+    if (g_cfg.wsMenuResolution == 2) { w = g_dispW; h = g_dispH; }
+    else {
+        w = *(int*)kRaceW; h = *(int*)kRaceH;
+        if (w <= 640 && h <= 480) { w = g_cfg.wsRaceWidth; h = g_cfg.wsRaceHeight; }   // no race yet
+    }
+    if (w > 640 || h > 480) { g_wantW = w; g_wantH = h; }
+}
+extern "C" void __cdecl WsAfterFe() {
+    g_feCall = false;
+    int W = g_realW, H = g_realH;
+    bool on = g_cfg.wsMenus && g_dx7z && W > 0 && H > 0 && (W != 640 || H != 480) &&
+              *(int*)kScreenW == 640 && *(int*)kScreenH == 480;
+    if (on) {
+        if (g_cfg.wsMenus == 2) { g_map.sx = W / 640.0f; g_map.sy = H / 480.0f; g_map.ox = g_map.oy = 0; }
+        else {
+            float k = W / 640.0f < H / 480.0f ? W / 640.0f : H / 480.0f;
+            g_map.sx = g_map.sy = k; g_map.ox = (W - 640.0f * k) * 0.5f; g_map.oy = (H - 480.0f * k) * 0.5f;
+        }
+    }
+    if (on != g_mapOn) Logf("widescreen: menus %s (640x480 -> %dx%d, scale %.3f x %.3f, offset %.0f,%.0f)\n",
+                            on ? "mapped" : "as the game has them", W, H, g_map.sx, g_map.sy, g_map.ox, g_map.oy);
+    g_mapOn = on;
+}
+extern "C" void __cdecl WsBeforeRace() { g_feCall = false; g_mapOn = false; }
+extern "C" void __cdecl WsAfterRace() {
+    int W = *(int*)kScreenW, H = *(int*)kScreenH;
+    if (W > 0 && H > 0 && (W != g_cfg.wsRaceWidth || H != g_cfg.wsRaceHeight)) {
+        g_cfg.wsRaceWidth = W; g_cfg.wsRaceHeight = H;
+        InterlockedExchange(&g_iniDirty, 1);      // saved by the writer thread
+    }
+}
+extern "C" void FeModeStub();
+extern "C" void RaceModeStub();
+// At the call sites of 0x467FC0 (thiscall: ecx, 4 arguments, ret 0x10): the
+// stub takes its own return address off, so the call finds its arguments.
+asm(".text\n"
+    ".globl _FeModeStub\n"
+    "_FeModeStub:\n"
+    "    pushal\n"
+    "    call _WsBeforeFe\n"
+    "    popal\n"
+    "    popl _g_wsRet\n"
+    "    call *_g_fnSetVideo\n"
+    "    pushal\n"
+    "    call _WsAfterFe\n"
+    "    popal\n"
+    "    pushl _g_wsRet\n"
+    "    ret\n"
+    ".globl _RaceModeStub\n"
+    "_RaceModeStub:\n"
+    "    pushal\n"
+    "    call _WsBeforeRace\n"
+    "    popal\n"
+    "    popl _g_wsRet\n"
+    "    call *_g_fnSetVideo\n"
+    "    pushal\n"
+    "    call _WsAfterRace\n"
+    "    popal\n"
+    "    pushl _g_wsRet\n"
+    "    ret\n");
+
 void InstallWidescreen() {
     if (!g_cfg.widescreen) { Logf("widescreen: off\n"); return; }
     if (g_cfg.wsFixFOV) {
@@ -73,5 +183,17 @@ void InstallWidescreen() {
             for (DWORD a : kProjCalls) WriteCall(a, (void*)&ProjectionStub);
             Logf("widescreen: Hor+ in races\n");
         }
+    }
+    if (g_cfg.wsMenus) {
+        bool ok = true;
+        for (int i = 0; i < 3; i++) ok = ok && Matches(kFeModeCalls[i], kFeModeBytes[i], 5);
+        for (int i = 0; i < 2; i++) ok = ok && Matches(kRaceModeCalls[i], kRaceModeBytes[i], 5);
+        if (!ok) { Logf("widescreen: the mode changes aren't as expected - menus left at 640x480\n"); return; }
+        g_dispW = GetSystemMetrics(SM_CXSCREEN); g_dispH = GetSystemMetrics(SM_CYSCREEN);
+        for (DWORD a : kFeModeCalls) WriteCall(a, (void*)&FeModeStub);
+        for (DWORD a : kRaceModeCalls) WriteCall(a, (void*)&RaceModeStub);
+        g_pickMode = PickMode;
+        Logf("widescreen: menus at the race's resolution (%s; last race %dx%d)\n",
+             g_cfg.wsMenus == 2 ? "stretched" : "4:3 in the middle", g_cfg.wsRaceWidth, g_cfg.wsRaceHeight);
     }
 }
