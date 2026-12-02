@@ -25,6 +25,8 @@ struct Config {
     int   alternatePixelCenter = 1; // Direct3D: every pre-transformed vertex half a pixel up and left
     // [Fixes]
     int   fixHardwareDetection = 1; // CPU speed and memory sizes the game can count, TSC animations at their speed
+    // [Gameplay]
+    int   unlockQuickRace  = 1;     // every car and track in Quick Race (Evolution unchanged)
     // [Portable]
     int   portableInstall  = 1;     // install.txt and fe.txt from the game's folder
     int   portableRegistry = 1;     // the game's registry key kept in the ini's [Registry]

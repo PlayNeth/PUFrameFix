@@ -31,6 +31,7 @@
 //  - timing:      clocks, waiting, and the precise 128 Hz timer (preciseTicks).
 //  - interp:      the interpolated frames (interpolate, targetFPS, interpDelay,
 //                 maxStepDistance, maxStepAngle).
+//  - unlocks:     every car and track outside Evolution (unlockQuickRace).
 //  - crashlog:    with the log on: exceptions, fatal errors, message boxes and
 //                 exits.
 //
@@ -48,6 +49,7 @@
 #include "src/fov.h"
 #include "src/interp.h"
 #include "src/crashlog.h"
+#include "src/unlocks.h"
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
@@ -64,6 +66,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         InstallPreciseTicks();
         InstallInterpolation();
         InstallPortable();
+        InstallUnlocks();
         StartWriterThread();
     }
     return TRUE;

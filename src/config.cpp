@@ -82,6 +82,14 @@ static const char kIniText[] =
     "fixHardwareDetection=1\n"
     "\n"
     "\n"
+    "[Gameplay]\n"
+    "\n"
+    "; Every car and track can be picked in Quick Race (and the other races outside\n"
+    "; Evolution), without unlocking them in Evolution first. Evolution and the save are\n"
+    "; left as they are. 0 = the game's own\n"
+    "unlockQuickRace=1\n"
+    "\n"
+    "\n"
     "[Portable]\n"
     "\n"
     "; The game runs from its own folder: install.txt is read from it (the full install's\n"
@@ -194,6 +202,7 @@ void LoadConfig() {
         else if (!_stricmp(key, "fovStep"))              g_cfg.fovStep = atoi(val);
         else if (!_stricmp(key, "alternatePixelCenter")) g_cfg.alternatePixelCenter = atoi(val);
         else if (!_stricmp(key, "fixHardwareDetection")) g_cfg.fixHardwareDetection = atoi(val);
+        else if (!_stricmp(key, "unlockQuickRace"))      g_cfg.unlockQuickRace = atoi(val);
         else if (!_stricmp(key, "portableInstall"))      g_cfg.portableInstall = atoi(val);
         else if (!_stricmp(key, "portableRegistry"))     g_cfg.portableRegistry = atoi(val);
         else if (!_stricmp(key, "exeCheck"))             g_cfg.exeCheck = atoi(val);
