@@ -167,6 +167,43 @@ extern "C" void __cdecl WsAfterRace() {
         InterlockedExchange(&g_iniDirty, 1);      // saved by the writer thread
     }
 }
+// The intro movies (0x4DC850) are drawn one of two ways, set up in 0x568F30:
+// through the screen's lock (the software drawing above, already mapped), or,
+// when the driver offers it, as a YUY2 overlay that the card scales on its own.
+// The overlay's place on the screen (0x569110) is worked out for 640x480; at
+// the call that comes right after it (0x557460, the game's window, before
+// ClientToScreen) the rectangle is moved to the menus' place.
+static const DWORD kOverlayCall = 0x569317;
+static const BYTE  kOverlayCallBytes[5] = { 0xE8, 0x44, 0xE1, 0xFE, 0xFF };
+extern "C" { void* g_fnGameWindow = (void*)0x557460; }
+extern "C" void __cdecl WsOverlayRect(RECT* r) {
+    if (!g_mapOn) return;
+    r->left   = (LONG)lrintf(r->left   * g_map.sx + g_map.ox);
+    r->right  = (LONG)lrintf(r->right  * g_map.sx + g_map.ox);
+    r->top    = (LONG)lrintf(r->top    * g_map.sy + g_map.oy);
+    r->bottom = (LONG)lrintf(r->bottom * g_map.sy + g_map.oy);
+    static bool logged = false;
+    if (!logged) { logged = true; Logf("widescreen: intro movie overlay moved to %ld,%ld - %ld,%ld\n", r->left, r->top, r->right, r->bottom); }
+}
+extern "C" void OverlayStub();
+// The rectangle is at the caller's [esp+0x18]: here, past the return address
+// and the saved eax, ecx and edx, at [esp+0x28]. eax (the window) goes back.
+asm(".text\n"
+    ".globl _OverlayStub\n"
+    "_OverlayStub:\n"
+    "    call *_g_fnGameWindow\n"
+    "    pushl %eax\n"
+    "    pushl %ecx\n"
+    "    pushl %edx\n"
+    "    leal 0x28(%esp), %eax\n"
+    "    pushl %eax\n"
+    "    call _WsOverlayRect\n"
+    "    addl $4, %esp\n"
+    "    popl %edx\n"
+    "    popl %ecx\n"
+    "    popl %eax\n"
+    "    ret\n");
+
 extern "C" void FeModeStub();
 extern "C" void RaceModeStub();
 // At the call sites of 0x467FC0 (thiscall: ecx, 4 arguments, ret 0x10): the
@@ -217,6 +254,8 @@ void InstallWidescreen() {
         for (DWORD a : kFeModeCalls) WriteCall(a, (void*)&FeModeStub);
         for (DWORD a : kRaceModeCalls) WriteCall(a, (void*)&RaceModeStub);
         g_pickMode = PickMode;
+        if (Matches(kOverlayCall, kOverlayCallBytes, 5)) WriteCall(kOverlayCall, (void*)&OverlayStub);
+        else Logf("widescreen: the intro movies' overlay isn't as expected - left at 640x480\n");
         Logf("widescreen: menus at the race's resolution (%s; last race %dx%d)\n",
              g_cfg.wsMenus == 2 ? "stretched" : "4:3 in the middle", g_cfg.wsRaceWidth, g_cfg.wsRaceHeight);
     }
