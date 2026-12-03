@@ -204,6 +204,37 @@ asm(".text\n"
     "    popl %eax\n"
     "    ret\n");
 
+// Where the intro movies go (0x4DC850) is worked out from the screen's size
+// ([0x5DEAC8], [0x5DEACC]: the real one, 854x480 say), but while the menus are
+// mapped they're drawn in 640x480 and moved from there, so the movie ended up
+// off to the right and cut at the 4:3 area's edge. While mapped, those three
+// reads give 640 and 480 instead. The flags are kept: the first read sits
+// between a compare and its jump.
+static const DWORD kMovieReads[] = { 0x4DC974, 0x4DC992, 0x4DC9B2 };
+static const BYTE  kMovieReadBytes[3][5] = { { 0xA1, 0xC8, 0xEA, 0x5D, 0x00 }, { 0xA1, 0xCC, 0xEA, 0x5D, 0x00 },
+                                             { 0xA1, 0xCC, 0xEA, 0x5D, 0x00 } };
+extern "C" void MovieWStub();
+extern "C" void MovieHStub();
+asm(".text\n"
+    ".globl _MovieWStub\n"
+    "_MovieWStub:\n"
+    "    pushfl\n"
+    "    movl 0x5DEAC8, %eax\n"
+    "    cmpb $0, _g_mapOn\n"
+    "    je 1f\n"
+    "    movl $640, %eax\n"
+    "1:  popfl\n"
+    "    ret\n"
+    ".globl _MovieHStub\n"
+    "_MovieHStub:\n"
+    "    pushfl\n"
+    "    movl 0x5DEACC, %eax\n"
+    "    cmpb $0, _g_mapOn\n"
+    "    je 1f\n"
+    "    movl $480, %eax\n"
+    "1:  popfl\n"
+    "    ret\n");
+
 extern "C" void FeModeStub();
 extern "C" void RaceModeStub();
 // At the call sites of 0x467FC0 (thiscall: ecx, 4 arguments, ret 0x10): the
@@ -254,8 +285,14 @@ void InstallWidescreen() {
         for (DWORD a : kFeModeCalls) WriteCall(a, (void*)&FeModeStub);
         for (DWORD a : kRaceModeCalls) WriteCall(a, (void*)&RaceModeStub);
         g_pickMode = PickMode;
-        if (Matches(kOverlayCall, kOverlayCallBytes, 5)) WriteCall(kOverlayCall, (void*)&OverlayStub);
-        else Logf("widescreen: the intro movies' overlay isn't as expected - left at 640x480\n");
+        bool movies = Matches(kOverlayCall, kOverlayCallBytes, 5);
+        for (int i = 0; i < 3; i++) movies = movies && Matches(kMovieReads[i], kMovieReadBytes[i], 5);
+        if (movies) {
+            WriteCall(kOverlayCall, (void*)&OverlayStub);
+            WriteCall(kMovieReads[0], (void*)&MovieWStub);
+            WriteCall(kMovieReads[1], (void*)&MovieHStub);
+            WriteCall(kMovieReads[2], (void*)&MovieHStub);
+        } else Logf("widescreen: the intro movies aren't as expected - left to the game\n");
         Logf("widescreen: menus at the race's resolution (%s; last race %dx%d)\n",
              g_cfg.wsMenus == 2 ? "stretched" : "4:3 in the middle", g_cfg.wsRaceWidth, g_cfg.wsRaceHeight);
     }
