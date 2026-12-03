@@ -34,7 +34,7 @@ It runs on Windows, and on Linux through Wine or Proton.
 2. Copy **`PUFrameFix.asi`** into the game's folder, or into the loader's `scripts` folder.
 3. Start the game.
 
-On the first start the mod creates `PUFrameFix.ini`, with every setting explained, in the game's folder. To check it's working, look in `PUFrameFix.log`: its first line names the mod's version and settings.
+On the first start the mod creates `PUFrameFix.ini`, with every setting explained, in the game's folder. To check it's working, set `logToFile=1` in the INI and look in `PUFrameFix.log`: its first line names the mod's version and settings.
 
 ## Uninstalling
 
@@ -110,7 +110,7 @@ Almost everything can be switched off or adjusted in `PUFrameFix.ini`.
 | `portableInstall` | `1` | `install.txt` and `fe.txt` from the game's folder. |
 | `portableRegistry` | `1` | The game's settings kept in the INI's `[Registry]` section instead of the Windows registry. |
 | `exeCheck` | `1` | Turns the mod off if the exe differs; `0` patches anyway (only for a modified exe you know is the same version). |
-| `logToFile` | `1` | Writes `PUFrameFix.log`, with frame statistics every `logEverySeconds` seconds. |
+| `logToFile` | `0` | `1` writes `PUFrameFix.log`, with frame statistics every `logEverySeconds` seconds. |
 
 [CHANGELOG.md](CHANGELOG.md) has the version history.
 
@@ -121,17 +121,17 @@ All in the game's folder:
 | File | |
 |---|---|
 | `PUFrameFix.ini` | Settings. The mod also saves your FOV hotkey changes and your race resolution there, and with `portableRegistry=1` the game's own settings. |
-| `PUFrameFix.log` | What the mod did; send it with any bug report. |
+| `PUFrameFix.log` | What the mod did, with `logToFile=1`; send it with any bug report. |
 | `fe.txt` | Only if it was missing (`portableInstall=1`). |
 
 ## Troubleshooting
 
-- **Nothing changed, and there's no `PUFrameFix.log`:** the ASI loader isn't loading. Check that `dinput.dll` is in the game's folder (and the `WINEDLLOVERRIDES` line under Wine), and that `PUFrameFix.asi` is in the game's folder or the loader's `scripts` folder.
+- **Nothing changed:** the ASI loader isn't loading. Check that `dinput.dll` is in the game's folder (and the `WINEDLLOVERRIDES` line under Wine), and that `PUFrameFix.asi` is in the game's folder or the loader's `scripts` folder. With `logToFile=1`, a missing `PUFrameFix.log` confirms it.
 - **The log says the exe isn't the supported 3.50, and the mod is off:** your exe isn't the 3.50 patch's without CD protection. The mod leaves the game alone to be safe.
 - **The menus stay 640×480 at the first start:** they take the resolution of your last race. Play one race, and from then on they use it.
 - **Occasional hitches:** raise `interpDelay` to `1.5`.
 - **Tearing, or the frame rate runs too high:** turn on v-sync, or set `targetFPS` to your refresh rate.
-- **Something feels off:** most features can be switched off in the INI one at a time. Please report bugs with your `PUFrameFix.log`.
+- **Something feels off:** most features can be switched off in the INI one at a time. Please report bugs with your `PUFrameFix.log` (`logToFile=1`).
 
 ## Building from source
 
