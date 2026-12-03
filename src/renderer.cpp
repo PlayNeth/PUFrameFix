@@ -130,6 +130,9 @@ typedef int (WINAPI *TSetMode)(int, int, int);
 typedef void (WINAPI *TClip)(int, int, int, int);
 static TVoid o_Flip, o_Clear; static TSetState o_SetState; static TAbout o_About;
 static TSetMode o_SetMode; static TClip o_Clip;
+typedef void* (WINAPI *TLock)();
+typedef void (WINAPI *TUnlock)(int);
+static TLock o_Lock; static TUnlock o_Unlock;
 static int g_clip[4] = { 0, 0, 640, 480 };       // as the game set it
 
 // The renderer's mode table (THRASH_about: count +0x3C, rows +0x40, 40 bytes
@@ -184,6 +187,79 @@ static int WINAPI WSetMode(int idx, int pages, int x) {
     if (use != idx) Logf("renderer: display mode %d (%dx%d, %d bit) instead of %d\n", use, g_realW, g_realH, g_realBpp, idx);
     return r;
 }
+// The game's software drawing (its 2D library, 0x534360: the windows at
+// 0x5DE620...) locks the screen (THRASH_lockwindow: { bits, pitch, format,
+// width, height, ... }) and writes pixels into it at the window's own
+// coordinates: the loading screen when coming back to the menus (loadscrn.fsh
+// tiles, 0x4DD700), for one. While the menus are mapped it's given a 640x480
+// picture of its own instead, made from the menus' place on the screen, and
+// at the unlock the pixels it changed are put back there, scaled.
+static void* g_lockReal = nullptr;               // the renderer's lock while ours is out
+static BYTE  g_lockCopy[0x40];                   // ours
+static BYTE* g_swBuf = nullptr;                  // the 640x480 picture handed out
+static BYTE* g_swSnap = nullptr;                 // as it was handed out
+static int   g_swBp = 2;
+static int   g_spanX[641], g_spanY[481];         // where each column / row of it starts on the screen
+static void Spans(int w, int h) {
+    for (int x = 0; x <= 640; x++) { int v = MapX(x); g_spanX[x] = v < 0 ? 0 : v > w ? w : v; }
+    for (int y = 0; y <= 480; y++) { int v = MapY(y); g_spanY[y] = v < 0 ? 0 : v > h ? h : v; }
+}
+static void* WINAPI WLock() {
+    void* r = o_Lock();
+    g_lockReal = nullptr;
+    if (!g_mapOn || !r || IsBadReadPtr(r, sizeof g_lockCopy)) return r;
+    BYTE* bits = *(BYTE**)r; int pitch = *(int*)((BYTE*)r + 4);
+    int w = *(int*)((BYTE*)r + 0xC), h = *(int*)((BYTE*)r + 0x10);
+    int bp = g_realBpp > 16 ? 4 : 2;
+    if (!bits || w < 640 || h < 480 || pitch < w * bp) return r;
+    if (!g_swBuf || g_swBp != bp) {
+        free(g_swBuf); free(g_swSnap);
+        g_swBuf = (BYTE*)malloc((size_t)640 * 480 * bp); g_swSnap = (BYTE*)malloc((size_t)640 * 480 * bp);
+        g_swBp = bp;
+        if (!g_swBuf || !g_swSnap) { free(g_swBuf); free(g_swSnap); g_swBuf = g_swSnap = nullptr; return r; }
+    }
+    Spans(w, h);
+    for (int y = 0; y < 480; y++) {                  // the menus' place, one screen pixel for each of ours
+        int sy = g_spanY[y] < h ? g_spanY[y] : h - 1;
+        const BYTE* src = bits + (size_t)sy * pitch;
+        BYTE* dst = g_swBuf + (size_t)y * 640 * bp;
+        for (int x = 0; x < 640; x++) {
+            int sx = g_spanX[x] < w ? g_spanX[x] : w - 1;
+            if (bp == 4) ((DWORD*)dst)[x] = ((const DWORD*)src)[sx]; else ((WORD*)dst)[x] = ((const WORD*)src)[sx];
+        }
+    }
+    memcpy(g_swSnap, g_swBuf, (size_t)640 * 480 * bp);
+    memcpy(g_lockCopy, r, sizeof g_lockCopy);
+    *(BYTE**)g_lockCopy = g_swBuf; *(int*)(g_lockCopy + 4) = 640 * bp;
+    *(int*)(g_lockCopy + 0xC) = 640; *(int*)(g_lockCopy + 0x10) = 480;
+    g_lockReal = r;
+    static bool logged = false;
+    if (!logged) { logged = true; Logf("renderer: the game's software drawing in the menus goes through a 640x480 picture\n"); }
+    return g_lockCopy;
+}
+static void WINAPI WUnlock(int a) {
+    if (a == (int)g_lockCopy && g_lockReal) {
+        BYTE* bits = *(BYTE**)g_lockReal; int pitch = *(int*)((BYTE*)g_lockReal + 4), bp = g_swBp;
+        for (int y = 0; y < 480; y++) {
+            const BYTE* row = g_swBuf + (size_t)y * 640 * bp; const BYTE* old = g_swSnap + (size_t)y * 640 * bp;
+            if (!memcmp(row, old, (size_t)640 * bp)) continue;
+            for (int x = 0; x < 640; x++) {
+                DWORD c; bool changed;
+                if (bp == 4) { c = ((const DWORD*)row)[x]; changed = c != ((const DWORD*)old)[x]; }
+                else         { c = ((const WORD*)row)[x];  changed = c != ((const WORD*)old)[x]; }
+                if (!changed) continue;
+                for (int Y = g_spanY[y]; Y < g_spanY[y + 1]; Y++) {
+                    BYTE* d = bits + (size_t)Y * pitch;
+                    for (int X = g_spanX[x]; X < g_spanX[x + 1]; X++)
+                        if (bp == 4) ((DWORD*)d)[X] = c; else ((WORD*)d)[X] = (WORD)c;
+                }
+            }
+        }
+        a = (int)g_lockReal;
+    }
+    g_lockReal = nullptr;
+    o_Unlock(a);
+}
 
 typedef FARPROC (WINAPI *TGetProcAddress)(HMODULE, LPCSTR);
 static TGetProcAddress o_GetProcAddress;
@@ -208,6 +284,8 @@ static FARPROC WINAPI HkGetProcAddress(HMODULE m, LPCSTR name) {
         { "_THRASH_setstate@8",      (void**)&o_SetState, (void*)&WSetState },
         { "_THRASH_setvideomode@12", (void**)&o_SetMode,  (void*)&WSetMode },
         { "_THRASH_clip@16",         (void**)&o_Clip,     (void*)&WClip },
+        { "_THRASH_lockwindow@0",    (void**)&o_Lock,     (void*)&WLock },
+        { "_THRASH_unlockwindow@4",  (void**)&o_Unlock,   (void*)&WUnlock },
     };
     for (const W& w : kW) if (!strcmp(name, w.n)) { *w.real = (void*)p; return (FARPROC)w.wr; }
     if (!strcmp(name, "_THRASH_clearwindow@0")) o_Clear = (TVoid)(void*)p;

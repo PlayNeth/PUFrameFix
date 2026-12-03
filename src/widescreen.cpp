@@ -44,7 +44,7 @@
 // with the values it stored, which would then be widened twice.
 static const DWORD kProjCalls[] = { 0x46700C, 0x467162 };
 static const BYTE  kProjCallBytes[2][5] = { { 0xE8, 0x9F, 0x21, 0x0D, 0x00 }, { 0xE8, 0x49, 0x20, 0x0D, 0x00 } };
-static const DWORD kScreenW = 0x619784, kScreenH = 0x619788;
+static const DWORD kScreenW = 0x619784, kScreenH = 0x619788, kModeNow = 0x619780;
 static const DWORD kRaceW = 0x657A48, kRaceH = 0x657A4C, kRaceDepth = 0x657A50;
 static const DWORD kFeModeCalls[] = { 0x4D3440, 0x4DD61F, 0x4DD71F };
 static const BYTE  kFeModeBytes[3][5] = { { 0xE8, 0x7B, 0x4B, 0xF9, 0xFF }, { 0xE8, 0x9C, 0xA9, 0xF8, 0xFF },
@@ -134,6 +134,14 @@ extern "C" void __cdecl WsBeforeFe() {
         if (w <= 640 && h <= 480) { w = g_cfg.wsRaceWidth; h = g_cfg.wsRaceHeight; }   // no race yet
     }
     if (w > 640 || h > 480) { g_wantW = w; g_wantH = h; }
+    // At startup the display is already in 640x480 (the registry's "Thrash
+    // Resolution"), so the game sees nothing to change (0x467FC0 compares with
+    // the size it has, 0x468030 with the mode's number) and the menus would
+    // stay there. Forgetting both makes it set the mode.
+    if (g_wantW > 0 && (g_realW != g_wantW || g_realH != g_wantH)) {
+        *(int*)kScreenW = 0;
+        *(int*)kModeNow = 0;
+    }
 }
 extern "C" void __cdecl WsAfterFe() {
     g_feCall = false;
