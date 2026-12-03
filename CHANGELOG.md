@@ -1,0 +1,62 @@
+# PUFrameFix changelog
+
+PUFrameFix is an ASI plugin for **Need for Speed: Porsche Unleashed** (3.50 patch, exe without CD protection):
+- frame-rate unlock with interpolation;
+- precise game timing;
+- Hor+ widescreen, and menus at your resolution;
+- per-camera FOV;
+- every car and track in Quick Race;
+- fixes for today's Windows and CPUs;
+- a portable install.
+
+On any other exe, the mod leaves the game alone.
+
+Tested renderer: Direct3D 7 (`dx7z.dll`, the 3.50 patch's driver), on Wine's DirectDraw and on dd2d9.
+
+---
+
+## 0.1.0: first release
+
+### Frame rate and timing
+
+- **Unlocked frame rate with interpolation** (`interpolate`, `targetFPS`, `interpDelay`, `maxStepDistance`, `maxStepAngle`; `[Frame rate]` section). The game runs its simulation at 64 steps a second and drew a frame only after each step, so races were capped at 64 fps. Races are now drawn at the display's refresh rate, with the cars and the cameras blended between steps. Resets and camera cuts aren't blended.
+- **A precise game timer** (`preciseTicks`). The game's 128 Hz timer was a chain of one-shot 1 ms Windows timers, so steps came unevenly. It now runs from a high-resolution clock on an exact grid, and the interpolation takes its step length from that grid.
+
+### Widescreen
+
+- **Hor+ in races** (`widescreen`, `wsFixFOV`; `[Widescreen]` section). The game stretched its 4:3 view to the screen's width. The 4:3 view's height is now kept, and you see more at the sides. The HUD and the rear-view mirror stay where they belong.
+- **Menus at your resolution** (`wsMenus`, `wsMenuResolution`). The game switched the display to 640×480 for its menus. They now run at the resolution of your last race, shown 4:3 in the middle (`wsMenus=1`) or stretched (`wsMenus=2`). `wsMenuResolution=2` uses the desktop's resolution instead.
+  - The game starts at 640×480 every time and never saves the race resolution. The mod keeps it in the INI (`wsRaceWidth`, `wsRaceHeight`, `wsRaceDepth`), so the menus open at it from the first screen.
+  - The intro movies and the loading screen on the way back from a race are placed with the menus.
+
+### Camera
+
+- **Field of view per camera** (`fovOffset`, `fovOffsetInCar`, `fovOffsetBumper`, `fovOffsetChase`, `fovOffsetHeli`; `[Camera]` section): degrees added to the game's view, for every race camera or one at a time. Replays and the rear-view mirror keep the game's own.
+- **Hotkeys in a race** (`fovHotkeys`, `fovKeyUp`, `fovKeyDown`, `fovKeyReset`, `fovStep`): F8 widens the current camera's view, F7 narrows it and F6 resets it. Changes are saved to the INI.
+
+### Gameplay
+
+- **Every car and track in Quick Race** (`unlockQuickRace`; `[Gameplay]` section). Every car and track can be picked in Quick Race and the other races outside Evolution, without unlocking them in Evolution first. Evolution and the save are left as they are.
+
+### Fixes
+
+- **Hardware detection** (`fixHardwareDetection`; `[Fixes]` section). The game measures today's CPU speeds and memory sizes wrong and picked its lowest defaults, such as low audio quality and low textures. It's now told a CPU speed of up to 2 GHz and memory sizes of up to 2 GB. The driver's gear-shift animation, timed with the CPU's clock, also plays at its proper speed.
+- **Heap memory comes zeroed** (`heapZero`). On Windows 9x, fresh heap memory was often zeroed; since NT it can hold what other code left there, and the game reads some of its memory before writing it. The memory the game and its renderer take from the heap now comes zeroed, as dd2d9 does it, so the game no longer depends on one particular wrapper for this.
+- **Safe thread ending** (`safeTerminate`). The game ends some of its threads by force. On more than one core, a thread could be caught in the middle of its ending, holding the lock every thread needs to start or end, and the game froze. The thread now gets a moment to end by itself, and is never killed while holding that lock.
+- **The sound timer gets its registers back** (`safeTimers`). Windows up to XP gave a timer callback back the CPU registers it should have kept; Windows 10 and 11 crash after a callback that doesn't keep them. The game's sound timer now gets them back.
+- **Sharp 2D on Direct3D** (`alternatePixelCenter`; `[Graphics]` section). Every 2D vertex is moved half a pixel up and left, so menus, HUD, gauges and text land exactly on the pixels.
+
+### Sound
+
+- **The game's threads on one CPU core** (`gameThreadsOneCore`, `widenAffinity`; `[Sound]` section). The game's own threads (main, sound, streaming) run on one core, as its code was written for one CPU; the system's threads, DirectSound's mixer among them, keep the other cores. If the whole game was started on one core, or something pins it to one later (a launcher option, a wrapper's single-core option), it gets all cores back and only its own threads stay on one.
+
+### Portable install
+
+- **The game runs from its own folder** (`portableInstall`; `[Portable]` section). `install.txt` is read from the game's folder, and when there's none the full install's list is used. A missing `fe.txt` is written.
+- **No registry needed** (`portableRegistry`). The game's settings (renderer, resolution, language...) are kept in the INI's `[Registry]` section instead of the Windows registry, which needs the installer and administrator rights.
+
+### Other
+
+- **`PUFrameFix.ini`** follows the layout of HSFrameFix and HPFrameFix: sections, a note for each setting, and settings an older file lacks added at its end.
+- **`PUFrameFix.log`**: what was patched, frame statistics every `logEverySeconds` seconds, and the game's fatal errors, crashes and exits.
+- **`exeCheck`**: on an exe that isn't the supported 3.50, the mod turns itself off; `0` patches anyway, each patch site still checked.
