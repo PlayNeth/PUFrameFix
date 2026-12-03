@@ -32,10 +32,12 @@ void WriteCall(DWORD at, void* to) {
     WriteMem(at, c, 5);
 }
 
-// The exe's import slot for a function, found by its name in the import table
-// (any DLL). 0 if the exe doesn't import it by name.
-DWORD FindImportSlot(const char* name) {
-    BYTE* base = (BYTE*)GetModuleHandleA(nullptr);
+// A module's import slot for a function (the exe's, for FindImportSlot), found
+// by its name in the import table (any DLL). 0 if it isn't imported by name.
+DWORD FindImportSlot(const char* name) { return FindImportSlotIn(GetModuleHandleA(nullptr), name); }
+DWORD FindImportSlotIn(HMODULE mod, const char* name) {
+    BYTE* base = (BYTE*)mod;
+    if (!base) return 0;
     auto nt = (PIMAGE_NT_HEADERS)(base + ((PIMAGE_DOS_HEADER)base)->e_lfanew);
     DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
     if (!rva) return 0;
@@ -72,6 +74,17 @@ bool HookImports(IatHook* hooks, size_t n, const char* what) {
         WriteMem(hooks[i].slot, &hooks[i].hook, 4);
     }
     return true;
+}
+
+HANDLE g_modThreads[4]; int g_modThreadN = 0;   // (DllMain only)
+HANDLE StartModThread(LPTHREAD_START_ROUTINE fn) {
+    HANDLE h = CreateThread(nullptr, 0, fn, nullptr, CREATE_SUSPENDED, nullptr);
+    if (!h) return nullptr;
+    DWORD_PTR proc = 0, sys = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys) && proc) SetThreadAffinityMask(h, proc);
+    if (g_modThreadN < 4) g_modThreads[g_modThreadN++] = h;
+    ResumeThread(h);
+    return h;
 }
 
 bool GameHasFocus() {

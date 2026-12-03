@@ -23,6 +23,9 @@
 //  - helpers:     patching, import hooks, the exe check.
 //  - portable:    install.txt, fe.txt, the registry key in the ini, the
 //                 renderer default (portableInstall, portableRegistry).
+//  - threads:     the game's threads on one core (gameThreadsOneCore,
+//                 widenAffinity).
+//  - heap:        the game's heap memory zeroed (heapZero).
 //  - hardware:    CPU speed and memory sizes, TSC-timed animations
 //                 (fixHardwareDetection).
 //  - renderer:    the driver and its Direct3D device: 2D vertices half a pixel
@@ -53,6 +56,8 @@
 #include "src/crashlog.h"
 #include "src/unlocks.h"
 #include "src/widescreen.h"
+#include "src/threads.h"
+#include "src/heap.h"
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
@@ -63,6 +68,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         OpenLog();
         if (!CheckExe()) return TRUE;
         InstallCrashLog();
+        InstallGameThreadsOneCore();
+        InstallHeapZero();
         InstallHardwareFix();
         InstallRenderer();
         InstallFov();

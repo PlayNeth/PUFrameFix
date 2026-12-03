@@ -1,6 +1,8 @@
 #include "common.h"
 #include "log.h"
 #include "config.h"
+#include "helpers.h"
+#include "threads.h"
 
 // ---------------------------------------------------------------------------
 // Logging
@@ -64,6 +66,7 @@ static void DrainLogQueue() {
 static DWORD WINAPI WriterThread(LPVOID) {
     for (;;) {
         WaitForSingleObject(g_qEvent, 1000);
+        AffinityWatch();
         if (g_log) DrainLogQueue();
         if (g_iniDirty) {
             Sleep(500);                                   // let a burst of key presses settle
@@ -84,9 +87,7 @@ void StartWriterThread() {
     HANDLE ev = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     if (!ev) return;
     g_qEvent = ev;
-    HANDLE t = CreateThread(nullptr, 0, WriterThread, nullptr, 0, nullptr);
-    if (t) CloseHandle(t);
-    else { g_qEvent = nullptr; CloseHandle(ev); }
+    if (!StartModThread(WriterThread)) { g_qEvent = nullptr; CloseHandle(ev); }
 }
 
 void OpenLog() {

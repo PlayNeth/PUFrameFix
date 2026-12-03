@@ -99,9 +99,8 @@ void InstallPreciseTicks() {
         return;
     }
     g_tickWake = CreateEventA(nullptr, FALSE, FALSE, nullptr);
-    HANDLE t = g_tickWake ? CreateThread(nullptr, 0, TickThread, nullptr, 0, nullptr) : nullptr;
+    HANDLE t = g_tickWake ? StartModThread(TickThread) : nullptr;
     if (!t) { Logf("precise ticks: NOT installed (no thread)\n"); return; }
-    CloseHandle(t);
     IatHook mm[] = { { 0x5B2348, (void*)&HkTimeSetEvent,  (void**)&o_timeSetEvent,  "timeSetEvent" },
                      { 0x5B2344, (void*)&HkTimeKillEvent, (void**)&o_timeKillEvent, "timeKillEvent" } };
     if (!HookImports(mm, 2, "precise ticks")) return;   // (the thread just waits, never armed)

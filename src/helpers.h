@@ -11,6 +11,13 @@ void PutRel(BYTE* p, DWORD at, BYTE op, DWORD to);   // E8/E9 rel32 into a buffe
 // An import of the exe, by its slot's address.
 struct IatHook { DWORD slot; void* hook; void** orig; const char* name; };
 DWORD FindImportSlot(const char* name);
+DWORD FindImportSlotIn(HMODULE mod, const char* name);
+
+// This mod's own threads: on every core the process has, even when the game's
+// threads are pinned to one (gameThreadsOneCore). The handles are kept.
+extern HANDLE g_modThreads[4];
+extern int g_modThreadN;
+HANDLE StartModThread(LPTHREAD_START_ROUTINE fn);
 bool HookImports(IatHook* hooks, size_t n, const char* what);
 
 bool GameHasFocus();

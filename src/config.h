@@ -33,6 +33,10 @@ struct Config {
     int   alternatePixelCenter = 1; // Direct3D: every pre-transformed vertex half a pixel up and left
     // [Fixes]
     int   fixHardwareDetection = 1; // CPU speed and memory sizes the game can count, TSC animations at their speed
+    int   heapZero         = 1;     // the game's heap memory comes zeroed, as fresh memory often was on Windows 9x
+    // [Sound]
+    int   gameThreadsOneCore = 1;   // the game's threads share one core
+    int   widenAffinity    = 1;     // a process pinned to one core gets all cores back; only the game's threads stay on one
     // [Gameplay]
     int   unlockQuickRace  = 1;     // every car and track in Quick Race (Evolution unchanged)
     // [Portable]

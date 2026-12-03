@@ -110,12 +110,32 @@ static const char kIniText[] =
     "unlockQuickRace=1\n"
     "\n"
     "\n"
+    "[Sound]\n"
+    "\n"
+    "; The game's own threads (main, sound, streaming) all run on one CPU core; its code\n"
+    "; was written for one CPU and can trip over itself when they run side by side. The\n"
+    "; system's threads keep the other cores. 0 = leave them alone\n"
+    "gameThreadsOneCore=1\n"
+    "\n"
+    "; If the whole game was started on one core (taskset, a launcher's single-core\n"
+    "; option), the system's sound threads share that core and the sound pops whenever the\n"
+    "; game is busy. 1 = the game gets all cores back and only its own threads stay on one.\n"
+    "; The same is done if something pins the game later, such as a DirectDraw\n"
+    "; wrapper's single-core option. Needs gameThreadsOneCore=1\n"
+    "widenAffinity=1\n"
+    "\n"
+    "\n"
     "[Fixes]\n"
     "\n"
     "; The game reads today's CPU speeds and memory sizes wrong and picks its lowest\n"
     "; defaults (low audio quality, low textures), and the driver's gear-shift animation\n"
     "; plays too fast. 0 = the game's own detection\n"
     "fixHardwareDetection=1\n"
+    "\n"
+    "; Memory the game takes from the heap comes zeroed, as fresh memory often was on\n"
+    "; Windows 9x. Since NT it can hold what other code left there, and the game reads\n"
+    "; some of it before writing it. 0 = as Windows gives it\n"
+    "heapZero=1\n"
     "\n"
     "\n"
     "[Portable]\n"
@@ -237,6 +257,9 @@ void LoadConfig() {
         else if (!_stricmp(key, "fovStep"))              g_cfg.fovStep = atoi(val);
         else if (!_stricmp(key, "alternatePixelCenter")) g_cfg.alternatePixelCenter = atoi(val);
         else if (!_stricmp(key, "fixHardwareDetection")) g_cfg.fixHardwareDetection = atoi(val);
+        else if (!_stricmp(key, "heapZero"))             g_cfg.heapZero = atoi(val);
+        else if (!_stricmp(key, "gameThreadsOneCore"))   g_cfg.gameThreadsOneCore = atoi(val);
+        else if (!_stricmp(key, "widenAffinity"))        g_cfg.widenAffinity = atoi(val);
         else if (!_stricmp(key, "unlockQuickRace"))      g_cfg.unlockQuickRace = atoi(val);
         else if (!_stricmp(key, "portableInstall"))      g_cfg.portableInstall = atoi(val);
         else if (!_stricmp(key, "portableRegistry"))     g_cfg.portableRegistry = atoi(val);
