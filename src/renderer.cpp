@@ -1,6 +1,6 @@
 #include "common.h"
 #include "renderer.h"
-#include "heap.h"
+#include "compat.h"
 #include "config.h"
 #include "log.h"
 #include "helpers.h"

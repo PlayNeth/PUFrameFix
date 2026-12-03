@@ -25,7 +25,10 @@
 //                 renderer default (portableInstall, portableRegistry).
 //  - threads:     the game's threads on one core (gameThreadsOneCore,
 //                 widenAffinity).
-//  - heap:        the game's heap memory zeroed (heapZero).
+//  - compat:      fixes for NT, as dd2d9 makes them: heap memory zeroed
+//                 (heapZero), threads not terminated holding the loader's lock
+//                 (safeTerminate), the timer callback's registers kept
+//                 (safeTimers).
 //  - hardware:    CPU speed and memory sizes, TSC-timed animations
 //                 (fixHardwareDetection).
 //  - renderer:    the driver and its Direct3D device: 2D vertices half a pixel
@@ -57,7 +60,7 @@
 #include "src/unlocks.h"
 #include "src/widescreen.h"
 #include "src/threads.h"
-#include "src/heap.h"
+#include "src/compat.h"
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
@@ -70,11 +73,13 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         InstallCrashLog();
         InstallGameThreadsOneCore();
         InstallHeapZero();
+        InstallSafeTerminate();
         InstallHardwareFix();
         InstallRenderer();
         InstallFov();
         InstallWidescreen();
         InstallPreciseTicks();
+        InstallSafeTimers();
         InstallInterpolation();
         InstallPortable();
         InstallUnlocks();

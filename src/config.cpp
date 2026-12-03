@@ -137,6 +137,16 @@ static const char kIniText[] =
     "; some of it before writing it. 0 = as Windows gives it\n"
     "heapZero=1\n"
     "\n"
+    "; When the game ends one of its threads, the thread first gets a moment to end by\n"
+    "; itself and is never killed while it holds the lock every thread needs to start or\n"
+    "; end; on more than one core that could freeze the game. 0 = as Windows does it\n"
+    "safeTerminate=1\n"
+    "\n"
+    "; The game's sound timer gets back the CPU registers it should have kept, as Windows\n"
+    "; up to XP gave them back; Windows 10 and 11 crash after a timer that doesn't keep\n"
+    "; them. 0 = as Windows does it\n"
+    "safeTimers=1\n"
+    "\n"
     "\n"
     "[Portable]\n"
     "\n"
@@ -258,6 +268,8 @@ void LoadConfig() {
         else if (!_stricmp(key, "alternatePixelCenter")) g_cfg.alternatePixelCenter = atoi(val);
         else if (!_stricmp(key, "fixHardwareDetection")) g_cfg.fixHardwareDetection = atoi(val);
         else if (!_stricmp(key, "heapZero"))             g_cfg.heapZero = atoi(val);
+        else if (!_stricmp(key, "safeTerminate"))        g_cfg.safeTerminate = atoi(val);
+        else if (!_stricmp(key, "safeTimers"))           g_cfg.safeTimers = atoi(val);
         else if (!_stricmp(key, "gameThreadsOneCore"))   g_cfg.gameThreadsOneCore = atoi(val);
         else if (!_stricmp(key, "widenAffinity"))        g_cfg.widenAffinity = atoi(val);
         else if (!_stricmp(key, "unlockQuickRace"))      g_cfg.unlockQuickRace = atoi(val);

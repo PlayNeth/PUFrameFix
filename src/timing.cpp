@@ -3,6 +3,7 @@
 #include "config.h"
 #include "log.h"
 #include "helpers.h"
+#include "compat.h"
 
 // ---------------------------------------------------------------------------
 // Clocks and waiting
@@ -66,7 +67,7 @@ static DWORD WINAPI TickThread(LPVOID) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     HANDLE timer = CreateHiResTimer();
     LONGLONG next = 0;
-    auto cb = (void (WINAPI*)(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR))kTimerCallback;
+    auto cb = (LPTIMECALLBACK)kTimerCallback;
     for (;;) {
         if (!g_tickArmed) { WaitForSingleObject(g_tickWake, INFINITE); next = 0; continue; }
         LONGLONG period = TickPeriodQpc(), now = Qpc();
@@ -75,7 +76,7 @@ static DWORD WINAPI TickThread(LPVOID) {
         WaitUntil(timer, next);
         if (!InterlockedExchange(&g_tickArmed, 0)) continue;      // killed while waiting
         InterlockedIncrement(&g_tickFires);
-        cb(kFakeTimerId, 0, 0, 0, 0);                              // arms the next one through timeSetEvent
+        CallTimeProc(cb, kFakeTimerId, 0, 0, 0, 0);               // arms the next one through timeSetEvent
         next += period;
     }
 }

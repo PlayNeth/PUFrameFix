@@ -34,6 +34,8 @@ struct Config {
     // [Fixes]
     int   fixHardwareDetection = 1; // CPU speed and memory sizes the game can count, TSC animations at their speed
     int   heapZero         = 1;     // the game's heap memory comes zeroed, as fresh memory often was on Windows 9x
+    int   safeTerminate    = 1;     // TerminateThread never kills a thread holding the loader's lock
+    int   safeTimers       = 1;     // the timer callback gets back the registers it should have kept
     // [Sound]
     int   gameThreadsOneCore = 1;   // the game's threads share one core
     int   widenAffinity    = 1;     // a process pinned to one core gets all cores back; only the game's threads stay on one
