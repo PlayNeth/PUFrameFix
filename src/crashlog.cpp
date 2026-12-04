@@ -7,24 +7,45 @@
 // Crash log
 // ---------------------------------------------------------------------------
 // The first exceptions the game raises are logged with where they
-// happened (first chance, so ones the game handles itself show up too).
+// happened (first chance, so ones the game handles itself show up too): the
+// module and offset of the address, the registers, and the top of the stack,
+// with the values that point into a module named (return addresses, mostly).
+// Each part is one line of the log.
+static int ModuleOf(DWORD addr, char* out, int size) {   // "name+0xoffset", or nothing
+    HMODULE m = nullptr;
+    out[0] = 0;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCSTR)addr, &m) || !m)
+        return 0;
+    char path[MAX_PATH];
+    DWORD n = GetModuleFileNameA(m, path, sizeof path);
+    if (!n || n >= sizeof path) return 0;
+    const char* name = strrchr(path, '\\');
+    name = name ? name + 1 : path;
+    return snprintf(out, size, "%s+0x%lX", name, (unsigned long)(addr - (DWORD)m));
+}
 static LONG CALLBACK LogException(EXCEPTION_POINTERS* ep) {
     static volatile LONG count = 0;
     DWORD code = ep->ExceptionRecord->ExceptionCode;
     if (code == 0x406D1388 || code == DBG_PRINTEXCEPTION_C) return EXCEPTION_CONTINUE_SEARCH;   // thread names, debug output
     if (InterlockedIncrement(&count) > 8) return EXCEPTION_CONTINUE_SEARCH;
     CONTEXT* c = ep->ContextRecord;
-    Logf("exception %08lX at 0x%08lX", (unsigned long)code, (unsigned long)c->Eip);
+    char line[1024], mod[MAX_PATH + 16];
+    int n = snprintf(line, sizeof line, "exception %08lX at 0x%08lX", (unsigned long)code, (unsigned long)c->Eip);
+    if (ModuleOf(c->Eip, mod, sizeof mod) > 0) n += snprintf(line + n, sizeof line - n, " (%s)", mod);
     if (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
-        Logf(" (%s 0x%08lX)", ep->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
-             (unsigned long)ep->ExceptionRecord->ExceptionInformation[1]);
-    Logf("\n  eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX ebp %08lX esp %08lX\n",
+        n += snprintf(line + n, sizeof line - n, ", %s 0x%08lX", ep->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
+                      (unsigned long)ep->ExceptionRecord->ExceptionInformation[1]);
+    Logf("%s\n", line);
+    Logf("  eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX ebp %08lX esp %08lX\n",
          c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Ebp, c->Esp);
-    if (!IsBadReadPtr((void*)c->Esp, 64)) {
+    if (!IsBadReadPtr((void*)c->Esp, 32 * 4)) {
         const DWORD* st = (const DWORD*)c->Esp;
-        Logf("  stack:");
-        for (int i = 0; i < 16; i++) Logf(" %08lX", (unsigned long)st[i]);
-        Logf("\n");
+        n = snprintf(line, sizeof line, "  stack:");
+        for (int i = 0; i < 16 && n < (int)sizeof line; i++) n += snprintf(line + n, sizeof line - n, " %08lX", (unsigned long)st[i]);
+        Logf("%s\n", line);
+        for (int i = 0; i < 32; i++)               // (what in the top of the stack points into a module)
+            if (ModuleOf(st[i], mod, sizeof mod) > 0) Logf("  stack+0x%02X: %08lX %s\n", i * 4, (unsigned long)st[i], mod);
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
