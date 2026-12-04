@@ -1,6 +1,7 @@
 #include "common.h"
 #include "renderer.h"
 #include "compat.h"
+#include "widescreen.h"
 #include "config.h"
 #include "log.h"
 #include "helpers.h"
@@ -278,6 +279,7 @@ static FARPROC WINAPI HkGetProcAddress(HMODULE m, LPCSTR name) {
         g_hookedVtbl = nullptr;
         Logf("renderer driver: %s%s\n", fn, g_dx7z ? "" : " (not the 3.50 dx7z.dll: pixel centre and menu mapping off)");
         HeapZeroModule(m);
+        if (g_dx7z) PatchDx7zModes(m);
     }
     if (!g_dx7z) return p;
     struct W { const char* n; void** real; void* wr; };

@@ -15,6 +15,7 @@ struct Config {
     int   wsFixFOV         = 1;     // Hor+: races keep the 4:3 view's height and show more at the sides
     int   wsMenus          = 1;     // menus at the race's resolution: 1 = 4:3 in the middle, 2 = stretched, 0 = 640x480
     int   wsMenuResolution = 1;     // 1 = the race's resolution, 2 = the desktop's
+    int   wsUnlockResolutions = 1;  // every size from 640x480 up in the options, 32-bit first
     int   wsRaceWidth      = 0;     // the race resolution last used (kept by the mod)
     int   wsRaceHeight     = 0;
     int   wsRaceDepth      = 0;

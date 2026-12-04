@@ -297,3 +297,144 @@ void InstallWidescreen() {
              g_cfg.wsMenus == 2 ? "stretched" : "4:3 in the middle", g_cfg.wsRaceWidth, g_cfg.wsRaceHeight);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Every resolution in the options (wsUnlockResolutions, from HPFrameFix).
+// dx7z.dll's mode table holds 30 entries. THRASH_selectdisplay fills it with
+// the modes DirectDraw lists (its EnumDisplayModes callback, rva 0x2740,
+// pushed at rva 0x2667 and 0x2D09; the count, its context, is rva 0x555DC):
+// 640x480x16 and 800x600x16 go to fixed entries 1 and 2, and every other mode
+// that it can use, 8 and 24-bit ones aside, takes the next entry until the
+// 30th, when it stops the enumeration ("cmp ecx,0x1E" at rva 0x280D). Windows
+// lists the modes by depth, 16-bit first, from 320x200 up, so on a display
+// with many sizes the table fills with 16-bit modes and the larger 32-bit ones
+// never get in.
+// So the callback is wrapped: every mode of at least 640x480 is kept, and the
+// table is built anew from them each time:
+//  - every size in its best depth (32-bit first; one that dx7z.dll turns down
+//    makes way for the next), the largest 27 sizes if there are more;
+//  - with what room is left, the largest sizes in 16-bit too: the menus ask for
+//    a 16-bit mode (the intro movies draw only in 16-bit) and are shown at the
+//    race's size;
+// smallest first, as before.
+// ---------------------------------------------------------------------------
+namespace {
+typedef HRESULT (WINAPI *EnumModes_t)(void*, void*);
+EnumModes_t g_oEnumModes = nullptr;
+struct DdMode { BYTE desc[0x80]; int w, h, bpp; };
+DdMode g_dd[128];
+int  g_ddN = 0;
+LONG* g_ddCount = nullptr;                       // dx7z.dll's count of entries (the enumeration's context)
+LONG g_ddStart = 3, g_ddLast = -1;
+int DdPref(int bpp) {                            // higher = preferred; 0 = not offered to dx7z.dll
+    return bpp == 32 ? 3 : bpp == 16 ? 2 : bpp == 15 ? 1 : 0;
+}
+// Feeds one size's modes to dx7z.dll's callback, best first, until one takes
+// (depth > 0: only that depth, 15 and 16 counting as one). Whether one took.
+bool DdFeed(int w, int h, int depth, void* ctx) {
+    bool tried[128] = {};
+    for (;;) {
+        int best = -1;
+        for (int i = 0; i < g_ddN; i++) {
+            const DdMode& m = g_dd[i];
+            if (tried[i] || m.w != w || m.h != h || !DdPref(m.bpp)) continue;
+            if (depth > 0 && !(m.bpp == depth || ((m.bpp == 15 || m.bpp == 16) && (depth == 15 || depth == 16)))) continue;
+            if (best < 0 || DdPref(m.bpp) > DdPref(g_dd[best].bpp)) best = i;
+        }
+        if (best < 0) return false;
+        tried[best] = true;
+        LONG before = *g_ddCount;
+        g_oEnumModes(g_dd[best].desc, ctx);
+        bool fixed = g_dd[best].bpp == 16 && ((w == 640 && h == 480) || (w == 800 && h == 600));
+        if (*g_ddCount != before || fixed) return true;
+    }
+}
+// The best depth this size has (as DdFeed would try first).
+int DdBest(int w, int h) {
+    int best = 0;
+    for (int i = 0; i < g_ddN; i++)
+        if (g_dd[i].w == w && g_dd[i].h == h && DdPref(g_dd[i].bpp) > DdPref(best)) best = g_dd[i].bpp;
+    return best;
+}
+bool DdHas16(int w, int h) {
+    for (int i = 0; i < g_ddN; i++)
+        if (g_dd[i].w == w && g_dd[i].h == h && (g_dd[i].bpp == 15 || g_dd[i].bpp == 16)) return true;
+    return false;
+}
+HRESULT WINAPI DdEnumMode(void* desc, void* ctx) {
+    LONG* cnt = (LONG*)ctx;
+    if (!desc || !cnt) return 1;
+    if (cnt != g_ddCount || *cnt != g_ddLast) { g_ddN = 0; g_ddCount = cnt; g_ddStart = *cnt; }   // a new enumeration
+    const BYTE* d = (const BYTE*)desc;
+    DWORD size = *(const DWORD*)d;
+    int h = *(const int*)(d + 0x08), w = *(const int*)(d + 0x0C), bpp = *(const int*)(d + 0x54);
+    if (w < 640 || h < 480 || size < 0x58 || !DdPref(bpp)) return 1;          // (left out, as if never offered)
+    for (int i = 0; i < g_ddN; i++) if (g_dd[i].w == w && g_dd[i].h == h && g_dd[i].bpp == bpp) return 1;
+    if (g_ddN >= 128) return 1;
+    DdMode& m = g_dd[g_ddN++];
+    memset(m.desc, 0, sizeof(m.desc));
+    memcpy(m.desc, d, size < sizeof(m.desc) ? size : sizeof(m.desc));
+    m.w = w; m.h = h; m.bpp = bpp;
+    // The sizes, the largest that fit (640x480 always), fed smallest first.
+    struct S { int w, h; } sz[128]; int ns = 0;
+    for (int i = 0; i < g_ddN; i++) {
+        int k = 0; while (k < ns && !(sz[k].w == g_dd[i].w && sz[k].h == g_dd[i].h)) k++;
+        if (k == ns) sz[ns++] = { g_dd[i].w, g_dd[i].h };
+    }
+    const int room = 30 - g_ddStart;
+    while (ns > room && ns > 0) {
+        int s = -1;
+        for (int k = 0; k < ns; k++) {
+            if (sz[k].w == 640 && sz[k].h == 480) continue;
+            if (s < 0 || sz[k].w * sz[k].h < sz[s].w * sz[s].h) s = k;
+        }
+        if (s < 0) break;
+        sz[s] = sz[--ns];
+    }
+    for (int a = 1; a < ns; a++)                  // (smallest first)
+        for (int b = a; b > 0 && (sz[b].w * sz[b].h < sz[b - 1].w * sz[b - 1].h ||
+                                  (sz[b].w * sz[b].h == sz[b - 1].w * sz[b - 1].h && sz[b].w < sz[b - 1].w)); b--) {
+            S t = sz[b]; sz[b] = sz[b - 1]; sz[b - 1] = t;
+        }
+    // Room left for 16-bit companions, largest sizes first (640x480 and 800x600
+    // in 16-bit go to entries of their own and take no room).
+    bool also16[128] = {};
+    auto fixed16 = [](int w, int h) { return (w == 640 && h == 480) || (w == 800 && h == 600); };
+    int left = room;
+    for (int k = 0; k < ns; k++) {
+        int b = DdBest(sz[k].w, sz[k].h);
+        if (!((b == 15 || b == 16) && fixed16(sz[k].w, sz[k].h))) left--;
+    }
+    for (int k = ns - 1; k >= 0 && left > 0; k--) {          // (sz is smallest first)
+        int b = DdBest(sz[k].w, sz[k].h);
+        if (b == 15 || b == 16 || !DdHas16(sz[k].w, sz[k].h)) continue;
+        also16[k] = true;
+        if (!fixed16(sz[k].w, sz[k].h)) left--;
+    }
+    *cnt = g_ddStart;
+    for (int k = 0; k < ns; k++) {
+        if (also16[k]) DdFeed(sz[k].w, sz[k].h, 16, ctx);
+        DdFeed(sz[k].w, sz[k].h, 0, ctx);
+    }
+    g_ddLast = *cnt;
+    return 1;
+}
+}  // namespace
+
+void PatchDx7zModes(HMODULE h) {
+    if (!h || !g_cfg.widescreen || !g_cfg.wsUnlockResolutions) return;
+    DWORD b = (DWORD)h, cb = b + 0x2740, to = (DWORD)&DdEnumMode;
+    static const BYTE cbIs[] = { 0x83, 0xEC, 0x28, 0x53, 0x55, 0x56 };       // sub esp,0x28 / push ebx / push ebp / push esi
+    static const BYTE capIs[] = { 0x83, 0xF9, 0x1E };                         // rva 0x280D: cmp ecx,0x1E
+    static const DWORD kPush[2] = { 0x2667, 0x2D09 };                         // push <callback>
+    bool known = !IsBadReadPtr((void*)cb, 0x100) && !memcmp((void*)cb, cbIs, sizeof(cbIs)) &&
+                 !memcmp((void*)(b + 0x280D), capIs, sizeof(capIs));
+    if (known && *(DWORD*)(b + kPush[0] + 1) == to) return;     // (this copy is done already)
+    for (DWORD at : kPush) known = known && *(BYTE*)(b + at) == 0x68 && *(DWORD*)(b + at + 1) == cb;
+    if (!known) { Logf("widescreen: this dx7z.dll isn't the known build - its mode table left as it is\n"); return; }
+    g_oEnumModes = (EnumModes_t)cb;
+    bool ok = true;
+    for (DWORD at : kPush) { WriteMem(b + at + 1, &to, 4); ok = ok && *(DWORD*)(b + at + 1) == to; }
+    Logf("widescreen: dx7z.dll's mode table %s\n",
+         ok ? "keeps sizes from 640x480 up, 32-bit first, the largest in 16-bit too for the menus" : "patch FAILED");
+}

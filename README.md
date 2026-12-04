@@ -98,6 +98,7 @@ Almost everything can be switched off or adjusted in `PUFrameFix.ini`.
 | `alternatePixelCenter` | `1` | Direct3D: every 2D vertex is moved half a pixel up and left, so menus, HUD and text come out sharp. |
 | `widescreen` | `1` | Master switch for the widescreen features. |
 | `wsFixFOV` | `1` | The Hor+ 3D view. |
+| `wsUnlockResolutions` | `1` | Every resolution from 640×480 up in the game's options, 32-bit first. The renderer kept only the first 30 modes the display listed, so on displays with many modes the larger 32-bit ones were missing. |
 | `wsMenus` | `1` | `1` menus 4:3 in the middle, `2` stretched, `0` the original 640×480. |
 | `wsMenuResolution` | `1` | `1` menus at the resolution chosen in the game's options (at startup, the one used last time), `2` at the desktop's. |
 | `unlockQuickRace` | `1` | Every car and track in Quick Race; Evolution and the save are left as they are. |

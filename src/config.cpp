@@ -78,12 +78,19 @@ static const char kIniText[] =
     "\n"
     "; Master switch for the widescreen features (the ws... settings). A race runs at the\n"
     "; resolution picked in the game's options, which lists every resolution the renderer\n"
-    "; offers\n"
+    "; offers (see wsUnlockResolutions)\n"
     "widescreen=1\n"
     "\n"
     "; Race view: keep the 4:3 view's height and show more at the sides. 0 = the game\n"
     "; stretches the 4:3 picture to the screen's width\n"
     "wsFixFOV=1\n"
+    "\n"
+    "; Every resolution from 640x480 up in the game's options. The renderer keeps the first\n"
+    "; 30 modes the display lists, small and 16-bit ones included, so on a display with\n"
+    "; many modes the larger 32-bit ones were missing. 1 = each size once, 32-bit first,\n"
+    "; the largest sizes in 16-bit too (for the menus and the intro movies). 0 = the\n"
+    "; renderer's own list\n"
+    "wsUnlockResolutions=1\n"
     "\n"
     "; Menus (they are 640x480 pictures):\n"
     ";   1 = in 4:3 proportions in the middle of the screen\n"
@@ -252,6 +259,7 @@ void LoadConfig() {
         else if (!_stricmp(key, "wsFixFOV"))             g_cfg.wsFixFOV = atoi(val);
         else if (!_stricmp(key, "wsMenus"))              g_cfg.wsMenus = atoi(val);
         else if (!_stricmp(key, "wsMenuResolution"))     g_cfg.wsMenuResolution = atoi(val);
+        else if (!_stricmp(key, "wsUnlockResolutions"))  g_cfg.wsUnlockResolutions = atoi(val);
         else if (!_stricmp(key, "wsRaceWidth"))          g_cfg.wsRaceWidth = atoi(val);
         else if (!_stricmp(key, "wsRaceHeight"))         g_cfg.wsRaceHeight = atoi(val);
         else if (!_stricmp(key, "wsRaceDepth"))          g_cfg.wsRaceDepth = atoi(val);
