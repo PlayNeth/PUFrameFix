@@ -105,6 +105,7 @@ Almost everything can be switched off or adjusted in `PUFrameFix.ini`.
 | `gameThreadsOneCore` | `1` | The game's own threads (main, sound, streaming) run on one CPU core. The system's threads keep the other cores. |
 | `widenAffinity` | `1` | If the whole game was started on one core (`taskset`, a launcher option, a wrapper's single-core option), it gets all cores back and only its own threads stay on one. Needs `gameThreadsOneCore=1`. |
 | `fixHardwareDetection` | `1` | CPU speed and memory sizes the game can count, and the gear-shift animation at its speed. |
+| `fixDriverPicture` | `1` | The player profile no longer crashes the game at random: the picture converter it uses read past the end of its copies of a picture. |
 | `heapZero` | `1` | The game's heap memory comes zeroed. |
 | `safeTerminate` | `1` | A thread the game ends gets a moment to end by itself, and is never killed while it holds the lock every thread needs to start or end. |
 | `safeTimers` | `1` | The game's sound timer gets back the CPU registers it should have kept. |

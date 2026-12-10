@@ -1,6 +1,7 @@
 #include "common.h"
 #include "renderer.h"
 #include "compat.h"
+#include "gimme.h"
 #include "widescreen.h"
 #include "config.h"
 #include "log.h"
@@ -268,6 +269,7 @@ static TGetProcAddress o_GetProcAddress;
 static HMODULE g_thrashMod = nullptr;
 static FARPROC WINAPI HkGetProcAddress(HMODULE m, LPCSTR name) {
     FARPROC p = o_GetProcAddress(m, name);
+    if (p && name && HIWORD((DWORD)name) && !strcmp(name, "ConvertFile")) FixGimme(m);
     if (!p || !name || !HIWORD((DWORD)name) || strncmp(name, "_THRASH_", 8)) return p;
     if (m != g_thrashMod) {
         g_thrashMod = m;

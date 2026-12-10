@@ -34,6 +34,7 @@ struct Config {
     int   alternatePixelCenter = 1; // Direct3D: every pre-transformed vertex half a pixel up and left
     // [Fixes]
     int   fixHardwareDetection = 1; // CPU speed and memory sizes the game can count, TSC animations at their speed
+    int   fixDriverPicture = 1;     // gimme.dll's picture copies at their full size (the player profile crash)
     int   heapZero         = 1;     // the game's heap memory comes zeroed, as fresh memory often was on Windows 9x
     int   safeTerminate    = 1;     // TerminateThread never kills a thread holding the loader's lock
     int   safeTimers       = 1;     // the timer callback gets back the registers it should have kept

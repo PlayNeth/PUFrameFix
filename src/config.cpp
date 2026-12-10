@@ -139,6 +139,11 @@ static const char kIniText[] =
     "; plays too fast. 0 = the game's own detection\n"
     "fixHardwareDetection=1\n"
     "\n"
+    "; The player profile could crash the game at random: the picture converter it uses\n"
+    "; (gimme.dll) made its copies of a picture smaller than the picture's data, and read\n"
+    "; past their end. 0 = as it is\n"
+    "fixDriverPicture=1\n"
+    "\n"
     "; Memory the game takes from the heap comes zeroed, as fresh memory often was on\n"
     "; Windows 9x. Since NT it can hold what other code left there, and the game reads\n"
     "; some of it before writing it. 0 = as Windows gives it\n"
@@ -276,6 +281,7 @@ void LoadConfig() {
         else if (!_stricmp(key, "alternatePixelCenter")) g_cfg.alternatePixelCenter = atoi(val);
         else if (!_stricmp(key, "fixHardwareDetection")) g_cfg.fixHardwareDetection = atoi(val);
         else if (!_stricmp(key, "heapZero"))             g_cfg.heapZero = atoi(val);
+        else if (!_stricmp(key, "fixDriverPicture"))     g_cfg.fixDriverPicture = atoi(val);
         else if (!_stricmp(key, "safeTerminate"))        g_cfg.safeTerminate = atoi(val);
         else if (!_stricmp(key, "safeTimers"))           g_cfg.safeTimers = atoi(val);
         else if (!_stricmp(key, "gameThreadsOneCore"))   g_cfg.gameThreadsOneCore = atoi(val);

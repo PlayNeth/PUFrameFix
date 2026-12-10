@@ -29,6 +29,7 @@
 //                 (heapZero), threads not terminated holding the loader's lock
 //                 (safeTerminate), the timer callback's registers kept
 //                 (safeTimers).
+//  - gimme:       the player profile's picture converter (fixDriverPicture).
 //  - hardware:    CPU speed and memory sizes, TSC-timed animations
 //                 (fixHardwareDetection).
 //  - renderer:    the driver and its Direct3D device: 2D vertices half a pixel
