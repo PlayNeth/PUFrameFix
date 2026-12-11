@@ -50,6 +50,13 @@ Almost everything can be switched off or adjusted in `PUFrameFix.ini`.
 
 - **Unlocked frame rate with interpolation:** races are drawn at your display's refresh rate, with the cars and the camera blended between simulation steps.
 - **A precise game timer:** the game's 128 Hz timer runs from a high-resolution clock instead of the original 1 ms timer chain, so steps arrive evenly.
+- **Looking back in the chase view is a clean cut:** the view no longer swings through the car or jumps ahead and back.
+
+### Performance
+
+- **No wait for the graphics card:** before each race frame the game waited until the card had finished the one before, so the two took turns. They now work at the same time, which can double the frame rate on integrated graphics.
+- **Fewer draw calls:** the renderer (`dx7z.dll`) no longer sets render states Direct3D already has, nor ends its batch of triangles for them, and its batches use all of their room instead of a quarter.
+- **A built-in profiler** (`profile=1`) writes to the log where each frame's time goes, for reports on slow machines.
 
 ### Widescreen
 
@@ -99,6 +106,9 @@ Almost everything can be switched off or adjusted in `PUFrameFix.ini`.
 | `fovOffset` | `0` | Degrees added to every race camera's view. `fovOffsetInCar`, `fovOffsetBumper`, `fovOffsetChase` and `fovOffsetHeli` set single cameras. Replays and the rear-view mirror keep the game's own. |
 | `fovHotkeys` | `1` | The F8 / F7 / F6 hotkeys in a race. `fovKeyUp`, `fovKeyDown`, `fovKeyReset` and `fovStep` change the keys and the step. |
 | `alternatePixelCenter` | `1` | Direct3D: every 2D vertex is moved half a pixel up and left, so menus, HUD and text come out sharp. |
+| `noDrawSync` | `1` | Races don't wait for the graphics card to finish each frame before preparing the next (the game's DRAWSYNC). |
+| `dx7zSkipSameState` | `1` | The renderer doesn't set a state Direct3D already has, nor draw its batch for it. |
+| `dx7zBigBatches` | `1` | The renderer's batches use all of their room (four times the vertices). |
 | `widescreen` | `1` | Master switch for the widescreen features. |
 | `wsFixFOV` | `1` | The Hor+ 3D view. |
 | `wsMenuFilter` | `1` | Menus enlarged by `wsMenus` (resolutions taller than 480) are smoothed (bilinear), the loading screen too, instead of showing uneven pixels. |
@@ -117,6 +127,7 @@ Almost everything can be switched off or adjusted in `PUFrameFix.ini`.
 | `portableRegistry` | `1` | The game's settings kept in the INI's `[Registry]` section instead of the Windows registry. |
 | `exeCheck` | `1` | Turns the mod off if the exe differs; `0` patches anyway (only for a modified exe you know is the same version). |
 | `logToFile` | `0` | `1` writes `PUFrameFix.log`, with frame statistics every `logEverySeconds` seconds. |
+| `profile` | `0` | `1` adds to the log where each frame's time goes (the game, the renderer, Direct3D, the page flip) and where the game's main thread spends it. |
 
 [CHANGELOG.md](CHANGELOG.md) has the version history.
 

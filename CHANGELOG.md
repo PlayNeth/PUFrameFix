@@ -15,6 +15,20 @@ Tested renderer: Direct3D 7 (`dx7z.dll`, the 3.50 patch's driver), on Wine's Dir
 
 ---
 
+## 0.2.0: faster races, a clean look back
+
+### Performance
+
+- **Races no longer wait for the graphics card** (`noDrawSync`, `[Graphics]` section). Before drawing each race frame, the game had the renderer lock the screen and let go of it (its DRAWSYNC setting), which waits until the graphics card has finished the frame before and, under a wrapper, copies the whole screen back from it. The game and the card took turns, and on integrated graphics that wait was half of every frame. The call is now skipped, so the game prepares a frame while the card draws the one before: on a UHD 620 at 1366x768, races went from about 60 to about 120 fps.
+- **Fewer draw calls** (`dx7zSkipSameState`). The renderer (`dx7z.dll`) sets every render state and texture stage state the game asks for, even one Direct3D already has, and draws the triangles it has gathered before each one. A state that's already set is now skipped, and the batch goes on.
+- **Fuller batches** (`dx7zBigBatches`). The renderer's batches were full at a quarter of their room: it counted the room in 4-byte units and the vertices in bytes. They now use all of it.
+- **A profiler** (`profile`, `[Advanced]` section). Writes to the log every `logEverySeconds` seconds where a frame's time goes (the simulation, the game's own drawing, the renderer, Direct3D, the page flip), what the renderer does per frame, and where the game's main thread spends its time. It writes the log even with `logToFile=0`.
+
+### Fixed
+
+- **Looking back in the chase view stuttered.** Looking back moves the chase camera to the other side of the car a step before it turns, and when letting go, that move could be short enough to be blended: for a frame the camera passed through the car. Chase cameras are now judged by where they are around the car, so looking back is a clean cut.
+- **Camera cuts jumped ahead and back.** A frame that couldn't be blended (a camera cut, a car's reset) was drawn at the newest step, one to two steps ahead of the frames around it. It's now drawn at the step nearest its own time, and a camera switch is shown when that time reaches it.
+
 ## 0.1.2: no more wedges in the sky
 
 ### Fixed
