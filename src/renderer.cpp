@@ -76,19 +76,65 @@ static BYTE* ShiftedCopy(const void* v, DWORD n, int stride) {
     }
     return g_vb;
 }
+// Menus enlarged (wsMenuFilter): their 2D draws are filtered (bilinear) instead
+// of the game's nearest texels, which come out uneven at a scale that isn't a
+// whole number. A draw whose texture coordinates all lie within the texture is
+// also clamped at its edges, so pictures cut into tiles don't pick up the far
+// edge of their tile.
+typedef HRESULT (WINAPI *TGetTss)(void*, DWORD, DWORD, DWORD*);
+typedef HRESULT (WINAPI *TSetTss)(void*, DWORD, DWORD, DWORD);
+struct FilterSave { bool on, clamp; DWORD mag, min, au, av; };
+static inline bool MenuFilterOn() { return g_mapOn && g_cfg.wsMenuFilter && (g_map.sx != 1.0f || g_map.sy != 1.0f); }
+static void FilterBegin(void* dev, const BYTE* v, DWORD n, int stride, DWORD fvf, FilterSave& s) {
+    s.on = s.clamp = false;
+    if (!MenuFilterOn() || !v || ((fvf >> 8) & 0xF) < 1 || ((fvf >> 16) & 3) != 0) return;
+    void** vt = *(void***)dev;
+    TGetTss get = (TGetTss)vt[36]; TSetTss set = (TSetTss)vt[37];
+    if (get(dev, 0, 16, &s.mag) || get(dev, 0, 17, &s.min)) return;       // D3DTSS_MAGFILTER, MINFILTER
+    s.on = true;
+    set(dev, 0, 16, 2); set(dev, 0, 17, 2);                                // D3DTFG_LINEAR, D3DTFN_LINEAR
+    int uv = 16 + ((fvf & 0x040) ? 4 : 0) + ((fvf & 0x080) ? 4 : 0);
+    for (DWORD i = 0; i < n; i++) {
+        const float* t = (const float*)(v + (size_t)i * stride + uv);
+        if (t[0] < -0.001f || t[0] > 1.001f || t[1] < -0.001f || t[1] > 1.001f) return;
+    }
+    if (get(dev, 0, 13, &s.au) || get(dev, 0, 14, &s.av)) return;          // D3DTSS_ADDRESSU, ADDRESSV
+    s.clamp = true;
+    set(dev, 0, 13, 3); set(dev, 0, 14, 3);                                // D3DTADDRESS_CLAMP
+}
+static void FilterEnd(void* dev, const FilterSave& s) {
+    if (!s.on) return;
+    TSetTss set = (TSetTss)(*(void***)dev)[37];
+    set(dev, 0, 16, s.mag); set(dev, 0, 17, s.min);
+    if (s.clamp) { set(dev, 0, 13, s.au); set(dev, 0, 14, s.av); }
+}
 typedef HRESULT (WINAPI *TDrawPrim)(void*, DWORD, DWORD, void*, DWORD, DWORD);
 typedef HRESULT (WINAPI *TDrawIdx)(void*, DWORD, DWORD, void*, DWORD, WORD*, DWORD, DWORD);
 typedef HRESULT (WINAPI *TDrawPrimVB)(void*, DWORD, void*, DWORD, DWORD, DWORD);
 typedef HRESULT (WINAPI *TDrawIdxVB)(void*, DWORD, void*, DWORD, DWORD, WORD*, DWORD, DWORD);
 static TDrawPrim o_DrawPrim; static TDrawIdx o_DrawIdx; static TDrawPrimVB o_DrawPrimVB; static TDrawIdxVB o_DrawIdxVB;
 static HRESULT WINAPI HkDrawPrim(void* dev, DWORD type, DWORD fvf, void* v, DWORD n, DWORD flags) {
-    if ((fvf & 0x00E) == 0x004 && v && n && n < 0x100000)
-        if (BYTE* c = ShiftedCopy(v, n, FvfStride(fvf))) return o_DrawPrim(dev, type, fvf, c, n, flags);
+    if ((fvf & 0x00E) == 0x004 && v && n && n < 0x100000) {
+        int stride = FvfStride(fvf);
+        if (BYTE* c = ShiftedCopy(v, n, stride)) {
+            FilterSave s; FilterBegin(dev, c, n, stride, fvf, s);
+            HRESULT r = o_DrawPrim(dev, type, fvf, c, n, flags);
+            FilterEnd(dev, s);
+            return r;
+        }
+    }
     return o_DrawPrim(dev, type, fvf, v, n, flags);
 }
 static HRESULT WINAPI HkDrawIdx(void* dev, DWORD type, DWORD fvf, void* v, DWORD n, WORD* idx, DWORD ni, DWORD flags) {
-    if ((fvf & 0x00E) == 0x004 && v && n && n < 0x100000)
-        if (BYTE* c = ShiftedCopy(v, n, FvfStride(fvf))) return o_DrawIdx(dev, type, fvf, c, n, idx, ni, flags);
+    if ((fvf & 0x00E) == 0x004 && v && n && n < 0x100000) {
+        int stride = FvfStride(fvf);
+        if (BYTE* c = ShiftedCopy(v, n, stride)) {
+            FilterSave s; FilterBegin(dev, c, n, stride, fvf, s);
+            HRESULT r = o_DrawIdx(dev, type, fvf, c, n, idx, ni, flags);
+            FilterEnd(dev, s);
+            return r;
+        }
+    }
     return o_DrawIdx(dev, type, fvf, v, n, idx, ni, flags);
 }
 static volatile LONG g_vbDraws = 0;
@@ -240,9 +286,60 @@ static void* WINAPI WLock() {
     if (!logged) { logged = true; Logf("renderer: the game's software drawing in the menus goes through a 640x480 picture\n"); }
     return g_lockCopy;
 }
+// With wsMenuFilter the changed part is put back filtered (bilinear, from
+// the 640x480 picture) instead of pixel by pixel: the rectangle around what
+// changed, one of its pixels wider on each side for the filter's reach.
+// 16-bit is taken as 565.
+static inline void Unpack(DWORD c, int bp, int& r, int& g, int& b) {
+    if (bp == 4) { r = (c >> 16) & 255; g = (c >> 8) & 255; b = c & 255; }
+    else { r = (c >> 11) & 31; g = (c >> 5) & 63; b = c & 31; }
+}
+static void PutBackFiltered(BYTE* bits, int pitch, int bp, int x0, int y0, int x1, int y1) {   // [x0,x1) x [y0,y1) of ours
+    x0 = x0 > 0 ? x0 - 1 : 0; y0 = y0 > 0 ? y0 - 1 : 0; x1 = x1 < 640 ? x1 + 1 : 640; y1 = y1 < 480 ? y1 + 1 : 480;
+    const float isx = 1.0f / g_map.sx, isy = 1.0f / g_map.sy;
+    for (int Y = g_spanY[y0]; Y < g_spanY[y1]; Y++) {
+        float fy = (Y + 0.5f - g_map.oy) * isy - 0.5f;
+        if (fy < 0) fy = 0; else if (fy > 479) fy = 479;
+        int sy = (int)fy, wy = (int)((fy - sy) * 256), sy1 = sy < 479 ? sy + 1 : sy;
+        const BYTE* r0 = g_swBuf + (size_t)sy * 640 * bp; const BYTE* r1 = g_swBuf + (size_t)sy1 * 640 * bp;
+        BYTE* d = bits + (size_t)Y * pitch;
+        for (int X = g_spanX[x0]; X < g_spanX[x1]; X++) {
+            float fx = (X + 0.5f - g_map.ox) * isx - 0.5f;
+            if (fx < 0) fx = 0; else if (fx > 639) fx = 639;
+            int sx = (int)fx, wx = (int)((fx - sx) * 256), sx1 = sx < 639 ? sx + 1 : sx;
+            DWORD c[4];
+            if (bp == 4) { c[0] = ((const DWORD*)r0)[sx]; c[1] = ((const DWORD*)r0)[sx1]; c[2] = ((const DWORD*)r1)[sx]; c[3] = ((const DWORD*)r1)[sx1]; }
+            else { c[0] = ((const WORD*)r0)[sx]; c[1] = ((const WORD*)r0)[sx1]; c[2] = ((const WORD*)r1)[sx]; c[3] = ((const WORD*)r1)[sx1]; }
+            const int w[4] = { (256 - wx) * (256 - wy), wx * (256 - wy), (256 - wx) * wy, wx * wy };
+            int R = 0, G = 0, B = 0;
+            for (int k = 0; k < 4; k++) { int r, g, b; Unpack(c[k], bp, r, g, b); R += r * w[k]; G += g * w[k]; B += b * w[k]; }
+            R = (R + 32768) >> 16; G = (G + 32768) >> 16; B = (B + 32768) >> 16;
+            if (bp == 4) ((DWORD*)d)[X] = (c[0] & 0xFF000000) | (R << 16) | (G << 8) | B;
+            else ((WORD*)d)[X] = (WORD)((R << 11) | (G << 5) | B);
+        }
+    }
+}
 static void WINAPI WUnlock(int a) {
     if (a == (int)g_lockCopy && g_lockReal) {
         BYTE* bits = *(BYTE**)g_lockReal; int pitch = *(int*)((BYTE*)g_lockReal + 4), bp = g_swBp;
+        if (MenuFilterOn()) {
+            int x0 = 640, y0 = 480, x1 = 0, y1 = 0;
+            for (int y = 0; y < 480; y++) {
+                const BYTE* row = g_swBuf + (size_t)y * 640 * bp; const BYTE* old = g_swSnap + (size_t)y * 640 * bp;
+                if (!memcmp(row, old, (size_t)640 * bp)) continue;
+                int l = 0, r = 639;
+                while (!memcmp(row + l * bp, old + l * bp, bp)) l++;
+                while (!memcmp(row + r * bp, old + r * bp, bp)) r--;
+                if (l < x0) x0 = l;
+                if (r + 1 > x1) x1 = r + 1;
+                if (y < y0) y0 = y;
+                y1 = y + 1;
+            }
+            if (x0 < x1) PutBackFiltered(bits, pitch, bp, x0, y0, x1, y1);
+            o_Unlock((int)g_lockReal);
+            g_lockReal = nullptr;
+            return;
+        }
         for (int y = 0; y < 480; y++) {
             const BYTE* row = g_swBuf + (size_t)y * 640 * bp; const BYTE* old = g_swSnap + (size_t)y * 640 * bp;
             if (!memcmp(row, old, (size_t)640 * bp)) continue;
@@ -262,6 +359,49 @@ static void WINAPI WUnlock(int a) {
     }
     g_lockReal = nullptr;
     o_Unlock(a);
+}
+
+// Filtered, a picture with see-through parts gets a dark rim: its see-through
+// texels are black, and the filter mixes that black into the texels at its
+// edge (the game drew such pictures unfiltered at 640x480). So while the menus
+// are filtered, when the game hands such a picture to the renderer
+// (THRASH_tupdate: the texture's record, its pixels, its palette; the record
+// starts with its width, height and type, as talloc stores them), every
+// see-through texel next to the picture is given the average colour of the
+// visible texels around it. It stays see-through; the edge mixes with its own
+// colour. Types 3 (1555: one bit of alpha) and 7 (4444).
+typedef int (WINAPI *TTUpdate)(void*, void*, void*);
+static TTUpdate o_TUpdate;
+static int WINAPI WTUpdate(void* h, void* data, void* pal) {
+    if (MenuFilterOn() && h && data && !IsBadReadPtr(h, 12)) {
+        const int* rec = (const int*)h;
+        int w = rec[0], hh = rec[1], type = rec[2];
+        if ((type == 3 || type == 7) && w >= 2 && hh >= 2 && w <= 1024 && hh <= 1024 && !IsBadWritePtr(data, (size_t)w * hh * 2)) {
+            static WORD* cp = nullptr;
+            if (!cp) cp = (WORD*)malloc((size_t)1024 * 1024 * 2);
+            if (cp) {
+                WORD* px = (WORD*)data;
+                memcpy(cp, px, (size_t)w * hh * 2);
+                const WORD amask = type == 3 ? 0x8000 : 0xF000;
+                for (int y = 0; y < hh; y++) for (int x = 0; x < w; x++) {
+                    if (cp[y * w + x] & amask) continue;
+                    int n = 0, cr = 0, cg = 0, cb = 0;
+                    for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                        int xx = x + dx, yy = y + dy;
+                        if (xx < 0 || yy < 0 || xx >= w || yy >= hh) continue;
+                        WORD c = cp[yy * w + xx];
+                        if (!(c & amask)) continue;
+                        n++;
+                        if (type == 3) { cr += (c >> 10) & 31; cg += (c >> 5) & 31; cb += c & 31; }
+                        else { cr += (c >> 8) & 15; cg += (c >> 4) & 15; cb += c & 15; }
+                    }
+                    if (n) px[y * w + x] = type == 3 ? (WORD)(((cr / n) << 10) | ((cg / n) << 5) | (cb / n))
+                                                     : (WORD)(((cr / n) << 8) | ((cg / n) << 4) | (cb / n));
+                }
+            }
+        }
+    }
+    return o_TUpdate(h, data, pal);
 }
 
 typedef FARPROC (WINAPI *TGetProcAddress)(HMODULE, LPCSTR);
@@ -292,6 +432,7 @@ static FARPROC WINAPI HkGetProcAddress(HMODULE m, LPCSTR name) {
         { "_THRASH_clip@16",         (void**)&o_Clip,     (void*)&WClip },
         { "_THRASH_lockwindow@0",    (void**)&o_Lock,     (void*)&WLock },
         { "_THRASH_unlockwindow@4",  (void**)&o_Unlock,   (void*)&WUnlock },
+        { "_THRASH_tupdate@12",      (void**)&o_TUpdate,  (void*)&WTUpdate },
     };
     for (const W& w : kW) if (!strcmp(name, w.n)) { *w.real = (void*)p; return (FARPROC)w.wr; }
     if (!strcmp(name, "_THRASH_clearwindow@0")) o_Clear = (TVoid)(void*)p;

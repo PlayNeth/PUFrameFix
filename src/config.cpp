@@ -102,6 +102,10 @@ static const char kIniText[] =
     "; options (at startup, the one used last time), 2 = the desktop's\n"
     "wsMenuResolution=1\n"
     "\n"
+    "; Menus enlarged by wsMenus (at a resolution taller than 480): 1 = smoothed\n"
+    "; (bilinear), the loading screen too. 0 = the game's own (uneven pixels)\n"
+    "wsMenuFilter=1\n"
+    "\n"
     "; The race resolution last used (and its colour depth), kept here by PUFrameFix: the\n"
     "; game itself starts at 640x480 each time. 0 = none yet\n"
     "wsRaceWidth=0\n"
@@ -265,6 +269,7 @@ void LoadConfig() {
         else if (!_stricmp(key, "wsMenus"))              g_cfg.wsMenus = atoi(val);
         else if (!_stricmp(key, "wsMenuResolution"))     g_cfg.wsMenuResolution = atoi(val);
         else if (!_stricmp(key, "wsUnlockResolutions"))  g_cfg.wsUnlockResolutions = atoi(val);
+        else if (!_stricmp(key, "wsMenuFilter"))         g_cfg.wsMenuFilter = atoi(val);
         else if (!_stricmp(key, "wsRaceWidth"))          g_cfg.wsRaceWidth = atoi(val);
         else if (!_stricmp(key, "wsRaceHeight"))         g_cfg.wsRaceHeight = atoi(val);
         else if (!_stricmp(key, "wsRaceDepth"))          g_cfg.wsRaceDepth = atoi(val);
