@@ -3,6 +3,7 @@
 #include "config.h"
 #include "log.h"
 #include "helpers.h"
+#include "widescreen.h"
 
 // ---------------------------------------------------------------------------
 // Camera FOV
@@ -104,13 +105,13 @@ extern "C" void __cdecl FovApply(DWORD view, DWORD cam, int mirror) {
             }
         }
     }
-    *(float*)(view + 0x130) = half;
+    *(float*)(view + 0x130) = WsWidenHalf(half);
 }
 
 void InstallFov() {
     if (g_cfg.fovStep <= 0) g_cfg.fovStep = 1;
     if (!g_cfg.fovHotkeys && !g_cfg.fovOffset && !g_cfg.fovOffsetInCar && !g_cfg.fovOffsetBumper &&
-        !g_cfg.fovOffsetChase && !g_cfg.fovOffsetHeli) {
+        !g_cfg.fovOffsetChase && !g_cfg.fovOffsetHeli && !(g_cfg.widescreen && g_cfg.wsFixFOV)) {
         Logf("camera FOV: the game's (no offsets, hotkeys off)\n");
         return;
     }

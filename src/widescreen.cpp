@@ -27,6 +27,16 @@
 // set; it's also put back in the options, see RestoreRaceResolution), or the
 // desktop's with wsMenuResolution=2.
 //
+// Where Hor+ is applied: at the view's own half angle (its +0x130, written by
+// FovApply in fov.cpp, which is hooked whenever Hor+ is on), not only where
+// it's handed to the projection. The game reads that angle for more than the
+// projection: the sky (0x45AAF0) and more of the scenery (0x47F630) read it
+// too. Widened only at the projection, those still got the 4:3 angle, and
+// the view's edges showed wedges in the sky. A wider fovOffset, which goes
+// through the same +0x130, never did. The projection then only gets its aspect changed
+// (HorPlus), for the angles FovApply widened; any other angle (should some
+// view's +0x130 be set elsewhere) is still widened there, as before.
+//
 // The race view: a view (0x466F30, and 0x467120 for the sky's passes) hands
 // the projection (0x5391B0, thiscall: fov, aspect, near, far) its whole
 // horizontal angle in degrees and an aspect made from its viewport as
@@ -54,22 +64,61 @@ static const BYTE  kRaceModeBytes[2][5] = { { 0xE8, 0x8D, 0x29, 0x05, 0x00 }, { 
 
 extern "C" { DWORD g_fnProjection = 0x5391B0; }
 
+// The sky's horizon (SkyHorizon, drawn by 0x45A1A0) is a ring of 16
+// segments, of which only those within 0.125 of a turn (45 degrees) either side
+// of the camera's heading, one more each side, are drawn ("fsub/fadd
+// [0x5B272C]" at 0x45A1E2 and 0x45A1FB): enough for a 4:3 view, while a
+// wider one can reach past the drawn run at its edges. So that half-width is read
+// from g_horizonHalf instead: the widest view's half angle in turns, plus a
+// margin, never less than the game's 0.125 and never more than 0.4375 (the
+// segments' arrays hold 32, and the drawn run starts at up to the 15th).
+static const DWORD kHorizonHalfReads[2] = { 0x45A1E2, 0x45A1FB };
+static const BYTE  kHorizonHalfBytes[2][6] = { { 0xD8, 0x25, 0x2C, 0x27, 0x5B, 0x00 }, { 0xD8, 0x05, 0x2C, 0x27, 0x5B, 0x00 } };
+static float g_horizonHalf = 0.125f;
+static void WidenHorizon(float fovDeg) {
+    float half = fovDeg / 720.0f + 1.0f / 32.0f;              // (half the angle, in turns, and a margin)
+    if (half > 0.4375f) half = 0.4375f;
+    if (half > g_horizonHalf) g_horizonHalf = half;
+}
+
 static int g_loggedW = 0, g_loggedH = 0;
+static bool g_horPlusOn = false;                              // the projection calls are hooked
+static float g_widened[8];                                    // the last half angles WsWidenHalf gave
+static unsigned g_widenedAt = 0;
+static float ScreenShape() {                                  // the screen's shape over 4:3; 1 when unknown
+    int w = *(int*)kScreenW, h = *(int*)kScreenH;
+    return w > 0 && h > 0 ? (float)w * 3.0f / ((float)h * 4.0f) : 1.0f;
+}
+static float WidenDeg(float halfDeg, float r) {
+    float wide = atanf(tanf(halfDeg * 0.0174532925f) * r) * 57.2957795f;
+    return wide > 85.0f ? 85.0f : wide;
+}
+float WsWidenHalf(float halfDeg) {
+    float r = ScreenShape();
+    if (!g_horPlusOn || fabsf(r - 1.0f) < 0.01f) return halfDeg;
+    float wide = WidenDeg(halfDeg, r);
+    g_widened[g_widenedAt++ & 7] = wide;
+    return wide;
+}
 // args[0] = the whole horizontal angle in degrees, args[1] = the aspect.
 extern "C" void __cdecl HorPlus(float* args) {
     int w = *(int*)kScreenW, h = *(int*)kScreenH;
     if (w <= 0 || h <= 0) return;
-    float r = (float)w * 3.0f / ((float)h * 4.0f);
+    float r = ScreenShape();
     if (w != g_loggedW || h != g_loggedH) {
         g_loggedW = w; g_loggedH = h;
         LogfAsync("widescreen: %dx%d, Hor+ factor %.3f\n", w, h, r);
     }
-    if (fabsf(r - 1.0f) < 0.01f) return;
-    float half = args[0] * 0.00872664626f;                    // degrees / 2 -> radians
-    float wide = 2.0f * atanf(tanf(half) * r) * 57.2957795f;
-    if (wide > 170.0f) wide = 170.0f;
+    if (fabsf(r - 1.0f) < 0.01f) { WidenHorizon(args[0]); return; }
+    // The game doubles the view's half angle exactly (fadd st, st), so an
+    // angle FovApply already widened is found again here bit for bit.
+    float half = args[0] * 0.5f;
+    bool done = false;
+    for (float v : g_widened) if (v == half) { done = true; break; }
+    float wide = done ? args[0] : 2.0f * WidenDeg(half, r);
     args[0] = wide;
     args[1] *= r;
+    WidenHorizon(wide);
 }
 
 extern "C" void ProjectionStub();
@@ -273,7 +322,10 @@ void InstallWidescreen() {
         if (!ok) Logf("widescreen: the view's projection calls aren't as expected - FOV left to the game\n");
         else {
             for (DWORD a : kProjCalls) WriteCall(a, (void*)&ProjectionStub);
-            Logf("widescreen: Hor+ in races\n");
+            g_horPlusOn = true;
+            bool hz = Matches(kHorizonHalfReads[0], kHorizonHalfBytes[0], 6) && Matches(kHorizonHalfReads[1], kHorizonHalfBytes[1], 6);
+            if (hz) { float* to = &g_horizonHalf; for (DWORD a : kHorizonHalfReads) WriteMem(a + 2, &to, 4); }
+            Logf("widescreen: Hor+ in races%s\n", hz ? "" : " (the sky's horizon isn't as expected - left at 4:3 width)");
         }
     }
     if (g_cfg.wsMenus) {
