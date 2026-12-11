@@ -56,6 +56,8 @@ Almost everything can be switched off or adjusted in `PUFrameFix.ini`.
 - **The 3D view is Hor+:** the 4:3 vertical view stays, and you see more at the sides. The HUD and the rear-view mirror stay in place.
 - **Menus** run at the resolution of your last race, shown 4:3 in the middle or stretched, instead of switching the display to 640×480. The resolution is remembered from one start to the next; the game itself starts at 640×480 every time.
 - **The intro movies and the loading screen** are placed with the menus.
+- **Enlarged menus are smoothed** (bilinear) instead of showing uneven pixels.
+- **Every resolution in the options:** the renderer listed only the first 30 display modes it was given, small and 16-bit ones included, so on displays with many modes the larger 32-bit ones were missing.
 
 ### Camera
 
@@ -68,6 +70,7 @@ Almost everything can be switched off or adjusted in `PUFrameFix.ini`.
 
 ### Fixes for today's PCs
 
+- **No more random crash in the player profile:** the picture converter the game uses for the driver's picture (`gimme.dll`) read past the end of its own copies of a picture.
 - **Hardware detection:** the game reads today's CPU speeds and memory sizes wrong and picks its lowest defaults, such as low audio quality and low textures. It's now told a speed and memory size it can count. The driver's gear-shift animation also plays at its proper speed.
 - **Heap memory comes zeroed,** as fresh memory often was on Windows 9x. The game reads some of its memory before writing it, which goes wrong on NT-based Windows.
 - **The game's threads run on one CPU core,** while the system's threads keep the others. The game's code was written for one CPU.

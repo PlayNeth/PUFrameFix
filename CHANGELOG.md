@@ -15,6 +15,22 @@ Tested renderer: Direct3D 7 (`dx7z.dll`, the 3.50 patch's driver), on Wine's Dir
 
 ---
 
+## 0.1.1: every resolution, smoother menus, the player profile crash
+
+### Fixed
+
+- **The player profile crashed the game at random** (`fixDriverPicture`, `[Fixes]` section). For the driver's picture the game has `gimme.dll`, EA's picture converter, take it out of `AllDrivr.fsh` (or the player's own picture). `gimme.dll` made its working copies of a picture smaller than the picture's data, and read past their end; when what it found there looked like a large count, it ran off the end of its memory. Its copies are now made at their full size and cleared.
+
+### New
+
+- **Every resolution in the options** (`wsUnlockResolutions`, `[Widescreen]` section). The renderer (`dx7z.dll`) keeps the first 30 display modes it's given, and Windows lists the 16-bit and the small ones first, so on displays with many modes the larger 32-bit ones never made it into the list. It now gets every size from 640x480 up, each once, 32-bit first, and the largest in 16-bit too for the menus.
+- **Smoother enlarged menus** (`wsMenuFilter`). Menus enlarged by `wsMenus` to a size that isn't a whole multiple of 640x480 showed uneven pixels. They're now filtered (bilinear), pictures cut into tiles stay seamless, pictures with see-through parts keep clean edges, and the loading screen is smoothed too.
+
+### Changed
+
+- **Logging is off by default** (`logToFile=0`). An INI from 0.1.0 keeps its setting. Turn it on to check the mod or to report a problem.
+- **The crash log names the module** a crash happened in, with its offset, and the module of each return address on the stack, one line each.
+
 ## 0.1.0: first release
 
 ### Frame rate and timing
