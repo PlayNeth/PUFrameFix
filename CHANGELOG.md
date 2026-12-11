@@ -15,6 +15,12 @@ Tested renderer: Direct3D 7 (`dx7z.dll`, the 3.50 patch's driver), on Wine's Dir
 
 ---
 
+## 0.1.2: no more wedges in the sky
+
+### Fixed
+
+- **Wedges in the sky at the edges of the view** with Hor+ (`wsFixFOV`). The wider view was only handed to the 3D projection, while the sky and parts of the scenery were still made for the 4:3 view, so wedges of the sky showed at the sides until the camera turned. The wider view is now set where the camera's field of view is, as a `fovOffset` is, so all of them get it, and the sky's horizon is drawn across the whole wider view.
+
 ## 0.1.1: every resolution, smoother menus, the player profile crash
 
 ### Fixed
