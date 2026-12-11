@@ -3,6 +3,7 @@
 #include "compat.h"
 #include "gimme.h"
 #include "widescreen.h"
+#include "perf.h"
 #include "config.h"
 #include "log.h"
 #include "helpers.h"
@@ -113,7 +114,7 @@ typedef HRESULT (WINAPI *TDrawIdx)(void*, DWORD, DWORD, void*, DWORD, WORD*, DWO
 typedef HRESULT (WINAPI *TDrawPrimVB)(void*, DWORD, void*, DWORD, DWORD, DWORD);
 typedef HRESULT (WINAPI *TDrawIdxVB)(void*, DWORD, void*, DWORD, DWORD, WORD*, DWORD, DWORD);
 static TDrawPrim o_DrawPrim; static TDrawIdx o_DrawIdx; static TDrawPrimVB o_DrawPrimVB; static TDrawIdxVB o_DrawIdxVB;
-static HRESULT WINAPI HkDrawPrim(void* dev, DWORD type, DWORD fvf, void* v, DWORD n, DWORD flags) {
+static HRESULT WINAPI DrawPrim(void* dev, DWORD type, DWORD fvf, void* v, DWORD n, DWORD flags) {
     if ((fvf & 0x00E) == 0x004 && v && n && n < 0x100000) {
         int stride = FvfStride(fvf);
         if (BYTE* c = ShiftedCopy(v, n, stride)) {
@@ -125,7 +126,7 @@ static HRESULT WINAPI HkDrawPrim(void* dev, DWORD type, DWORD fvf, void* v, DWOR
     }
     return o_DrawPrim(dev, type, fvf, v, n, flags);
 }
-static HRESULT WINAPI HkDrawIdx(void* dev, DWORD type, DWORD fvf, void* v, DWORD n, WORD* idx, DWORD ni, DWORD flags) {
+static HRESULT WINAPI DrawIdx(void* dev, DWORD type, DWORD fvf, void* v, DWORD n, WORD* idx, DWORD ni, DWORD flags) {
     if ((fvf & 0x00E) == 0x004 && v && n && n < 0x100000) {
         int stride = FvfStride(fvf);
         if (BYTE* c = ShiftedCopy(v, n, stride)) {
@@ -137,6 +138,21 @@ static HRESULT WINAPI HkDrawIdx(void* dev, DWORD type, DWORD fvf, void* v, DWORD
     }
     return o_DrawIdx(dev, type, fvf, v, n, idx, ni, flags);
 }
+// With profile on, every draw is timed and counted.
+static HRESULT WINAPI HkDrawPrim(void* dev, DWORD type, DWORD fvf, void* v, DWORD n, DWORD flags) {
+    if (!g_prof) return DrawPrim(dev, type, fvf, v, n, flags);
+    unsigned long long t = Tsc();
+    HRESULT r = DrawPrim(dev, type, fvf, v, n, flags);
+    PerfDraw(t, n, 25);
+    return r;
+}
+static HRESULT WINAPI HkDrawIdx(void* dev, DWORD type, DWORD fvf, void* v, DWORD n, WORD* idx, DWORD ni, DWORD flags) {
+    if (!g_prof) return DrawIdx(dev, type, fvf, v, n, idx, ni, flags);
+    unsigned long long t = Tsc();
+    HRESULT r = DrawIdx(dev, type, fvf, v, n, idx, ni, flags);
+    PerfDraw(t, n, 26);
+    return r;
+}
 static volatile LONG g_vbDraws = 0;
 static void NoteVB(void* vb) {
     if (InterlockedIncrement(&g_vbDraws) != 1 || !vb) return;
@@ -147,10 +163,18 @@ static void NoteVB(void* vb) {
          (unsigned long)desc.fvf, (desc.fvf & 0x00E) == 0x004 ? ", pre-transformed" : "");
 }
 static HRESULT WINAPI HkDrawPrimVB(void* dev, DWORD type, void* vb, DWORD start, DWORD n, DWORD flags) {
-    NoteVB(vb); return o_DrawPrimVB(dev, type, vb, start, n, flags);
+    NoteVB(vb);
+    unsigned long long t = g_prof ? Tsc() : 0;
+    HRESULT r = o_DrawPrimVB(dev, type, vb, start, n, flags);
+    if (g_prof) PerfDraw(t, n, 31);
+    return r;
 }
 static HRESULT WINAPI HkDrawIdxVB(void* dev, DWORD type, void* vb, DWORD start, DWORD n, WORD* idx, DWORD ni, DWORD flags) {
-    NoteVB(vb); return o_DrawIdxVB(dev, type, vb, start, n, idx, ni, flags);
+    NoteVB(vb);
+    unsigned long long t = g_prof ? Tsc() : 0;
+    HRESULT r = o_DrawIdxVB(dev, type, vb, start, n, idx, ni, flags);
+    if (g_prof) PerfDraw(t, n, 32);
+    return r;
 }
 static void** g_hookedVtbl = nullptr;
 static void HookDevice() {
@@ -166,6 +190,7 @@ static void HookDevice() {
     void* h[4] = { (void*)&HkDrawPrim, (void*)&HkDrawIdx, (void*)&HkDrawPrimVB, (void*)&HkDrawIdxVB };
     WriteMem((DWORD)&vt[25], &h[0], 8);
     WriteMem((DWORD)&vt[31], &h[2], 8);
+    PerfHookDevice(vt);
     g_hookedVtbl = vt;
     Logf("renderer: Direct3D device 0x%08lX hooked%s\n", (unsigned long)dev,
          g_apc ? " - every pre-transformed vertex moved by (-0.5, -0.5)" : "");
@@ -182,6 +207,8 @@ static TSetMode o_SetMode; static TClip o_Clip;
 typedef void* (WINAPI *TLock)();
 typedef void (WINAPI *TUnlock)(int);
 static TLock o_Lock; static TUnlock o_Unlock;
+static TVoid o_Restore;
+static void WINAPI WRestore() { o_Restore(); PerfForgetStates(); }
 static int g_clip[4] = { 0, 0, 640, 480 };       // as the game set it
 
 // The renderer's mode table (THRASH_about: count +0x3C, rows +0x40, 40 bytes
@@ -223,8 +250,10 @@ static void ClearBars() {
 }
 static void WINAPI WFlip() {
     HookDevice();
+    PerfFlipBegin();
     if (g_mapOn) ClearBars();
     o_Flip();
+    PerfFlipEnd();
 }
 static int WINAPI WSetState(int st, int v) { if (!g_hookedVtbl) HookDevice(); return o_SetState(st, v); }
 // THRASH_setvideomode(mode, pages, ?)
@@ -232,6 +261,7 @@ static int WINAPI WSetMode(int idx, int pages, int x) {
     int use = g_pickMode ? g_pickMode(idx) : 0;
     if (use <= 0 || !ModeRow(use)) use = idx;
     int r = o_SetMode(use, pages, x);
+    PerfForgetStates();
     if (const int* m = ModeRow(use)) { g_realW = m[0]; g_realH = m[1]; g_realBpp = m[2]; }
     if (use != idx) Logf("renderer: display mode %d (%dx%d, %d bit) instead of %d\n", use, g_realW, g_realH, g_realBpp, idx);
     return r;
@@ -422,8 +452,9 @@ static FARPROC WINAPI HkGetProcAddress(HMODULE m, LPCSTR name) {
         Logf("renderer driver: %s%s\n", fn, g_dx7z ? "" : " (not the 3.50 dx7z.dll: pixel centre and menu mapping off)");
         HeapZeroModule(m);
         if (g_dx7z) PatchDx7zModes(m);
+        PatchDx7zPerf(g_dx7z ? m : nullptr);
     }
-    if (!g_dx7z) return p;
+    if (!g_dx7z) return PerfWrapThrash(name, p);
     struct W { const char* n; void** real; void* wr; };
     static const W kW[] = {
         { "_THRASH_pageflip@0",      (void**)&o_Flip,     (void*)&WFlip },
@@ -434,10 +465,11 @@ static FARPROC WINAPI HkGetProcAddress(HMODULE m, LPCSTR name) {
         { "_THRASH_unlockwindow@4",  (void**)&o_Unlock,   (void*)&WUnlock },
         { "_THRASH_tupdate@12",      (void**)&o_TUpdate,  (void*)&WTUpdate },
     };
-    for (const W& w : kW) if (!strcmp(name, w.n)) { *w.real = (void*)p; return (FARPROC)w.wr; }
+    for (const W& w : kW) if (!strcmp(name, w.n)) { *w.real = (void*)p; return PerfWrapThrash(name, (FARPROC)w.wr); }
+    if (!strcmp(name, "_THRASH_restore@0")) { o_Restore = (TVoid)(void*)p; return PerfWrapThrash(name, (FARPROC)(void*)&WRestore); }
     if (!strcmp(name, "_THRASH_clearwindow@0")) o_Clear = (TVoid)(void*)p;
     if (!strcmp(name, "_THRASH_about@0"))       o_About = (TAbout)(void*)p;
-    return p;
+    return PerfWrapThrash(name, p);
 }
 void InstallRenderer() {
     IatHook gpa[] = { { 0x5B205C, (void*)&HkGetProcAddress, (void**)&o_GetProcAddress, "GetProcAddress" } };

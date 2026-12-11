@@ -73,6 +73,21 @@ static const char kIniText[] =
     "; renderer has it\n"
     "alternatePixelCenter=1\n"
     "\n"
+    "; The renderer (dx7z.dll) gathers triangles and hands them to Direct3D in batches, but\n"
+    "; it fills only a quarter of the room it has for them, so a big model takes four times\n"
+    "; as many draw calls. 1 = the whole room. 0 = as the renderer has it\n"
+    "dx7zBigBatches=1\n"
+    "\n"
+    "; The renderer sets every state the game asks for, even one Direct3D already has, and\n"
+    "; draws what it has gathered first each time. 1 = a state that's already set is\n"
+    "; skipped, and the batch goes on. 0 = as the renderer has it\n"
+    "dx7zSkipSameState=1\n"
+    "\n"
+    "; Before drawing each race frame the game waits until the graphics card has finished\n"
+    "; the one before (its DRAWSYNC setting), so the two take turns. 1 = no wait: the game\n"
+    "; prepares the next frame while the card draws this one. 0 = the game's own\n"
+    "noDrawSync=1\n"
+    "\n"
     "\n"
     "[Widescreen]\n"
     "\n"
@@ -189,6 +204,11 @@ static const char kIniText[] =
     "logToFile=0\n"
     "logEverySeconds=10\n"
     "\n"
+    "; Write to the log where each frame's time goes (the game, the renderer, Direct3D,\n"
+    "; the page flip), what the renderer does per frame, and where the game's main thread\n"
+    "; spends its time, every logEverySeconds seconds. Writes the log even with logToFile=0\n"
+    "profile=0\n"
+    "\n"
     "\n"
     "[Registry]\n"
     "\n"
@@ -284,6 +304,9 @@ void LoadConfig() {
         else if (!_stricmp(key, "fovKeyReset"))          g_cfg.fovKeyReset = (int)strtol(val, nullptr, 0);
         else if (!_stricmp(key, "fovStep"))              g_cfg.fovStep = atoi(val);
         else if (!_stricmp(key, "alternatePixelCenter")) g_cfg.alternatePixelCenter = atoi(val);
+        else if (!_stricmp(key, "dx7zBigBatches"))       g_cfg.dx7zBigBatches = atoi(val);
+        else if (!_stricmp(key, "dx7zSkipSameState"))    g_cfg.dx7zSkipSameState = atoi(val);
+        else if (!_stricmp(key, "noDrawSync"))           g_cfg.noDrawSync = atoi(val);
         else if (!_stricmp(key, "fixHardwareDetection")) g_cfg.fixHardwareDetection = atoi(val);
         else if (!_stricmp(key, "heapZero"))             g_cfg.heapZero = atoi(val);
         else if (!_stricmp(key, "fixDriverPicture"))     g_cfg.fixDriverPicture = atoi(val);
@@ -297,6 +320,7 @@ void LoadConfig() {
         else if (!_stricmp(key, "exeCheck"))             g_cfg.exeCheck = atoi(val);
         else if (!_stricmp(key, "logToFile"))            g_cfg.logToFile = atoi(val);
         else if (!_stricmp(key, "logEverySeconds"))      g_cfg.logEverySeconds = atoi(val);
+        else if (!_stricmp(key, "profile"))              g_cfg.profile = atoi(val);
     }
     fclose(f);
     AppendMissingKeys(g_iniPath);

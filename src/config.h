@@ -33,6 +33,9 @@ struct Config {
     int   fovStep          = 1;
     // [Graphics]
     int   alternatePixelCenter = 1; // Direct3D: every pre-transformed vertex half a pixel up and left
+    int   dx7zBigBatches   = 1;     // dx7z.dll's batches use all of their room (4x the vertices)
+    int   dx7zSkipSameState = 1;    // a state Direct3D already has isn't set again (nor the batch drawn for it)
+    int   noDrawSync       = 1;     // races don't wait for the card to finish each frame (the game's DRAWSYNC)
     // [Fixes]
     int   fixHardwareDetection = 1; // CPU speed and memory sizes the game can count, TSC animations at their speed
     int   fixDriverPicture = 1;     // gimme.dll's picture copies at their full size (the player profile crash)
@@ -51,6 +54,7 @@ struct Config {
     int   exeCheck         = 1;     // 1 = off on another exe, 0 = patch anyway (sites still checked)
     int   logToFile        = 0;
     int   logEverySeconds  = 10;
+    int   profile          = 0;     // where each frame's time goes, in the log
 };
 extern Config g_cfg;
 extern char g_gameDir[MAX_PATH];    // the game's folder, with a closing backslash

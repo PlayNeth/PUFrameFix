@@ -4,6 +4,7 @@
 #include "log.h"
 #include "helpers.h"
 #include "timing.h"
+#include "perf.h"
 
 // ---------------------------------------------------------------------------
 // Interpolation
@@ -23,8 +24,10 @@
 //  - the frame's time on a smoothed copy of the steps' timeline, interpDelay
 //    steps behind, picks the two steps around it, and the cars and the
 //    cameras are set between them for that frame only;
-//  - a camera cut (other camera type or car, or a jump past maxStepDistance /
-//    maxStepAngle) draws the frame at the newest step.
+//  - what can't be blended (a camera cut: other camera type or car, or a
+//    jump past maxStepDistance / maxStepAngle, looking back among them; a
+//    car's jump) is drawn as it was in the step nearer to the frame's time,
+//    so the frame never shows the newest step and then goes back.
 // 0x415BB0 is skipped, so a frame is drawn on every pass of the loop, paced
 // by the display (or targetFPS).
 //
@@ -63,6 +66,7 @@ static const int kMaxEntries = 64;
 struct Snapshot {
     int n = 0; long step = 0;
     DWORD camCar[2] = {}; short camType[2] = {};
+    DWORD camTgt[2] = {}; Xform tgt[2];                  // the camera's target (+0x1C) and its place, for BlendCam
     Entry e[kMaxEntries];
 };
 static const int kRing = 4;
@@ -108,6 +112,9 @@ static void Collect(Snapshot& s) {
         DWORD cam = kCamState + v * kCamStride;
         s.camCar[v] = *(DWORD*)(cam + 0x18);
         s.camType[v] = *(short*)(cam + 0xD4);
+        DWORD tg = *(DWORD*)(cam + 0x1C);
+        s.camTgt[v] = tg && !IsBadReadPtr((void*)(tg + 0x330), 0x58) ? tg : 0;
+        if (s.camTgt[v]) ReadXform(tg, 0, &s.tgt[v]);
         Entry& e = s.e[s.n++]; e.obj = cam; e.kind = 1;
         ReadXform(cam, 1, &e.x);
     }
@@ -207,6 +214,36 @@ static bool Blend(const Xform& a, const Xform& b, float t, Xform* out) {
     return true;
 }
 
+// A camera that looks at a target (a chase camera: flag 8 of +0xD8, its
+// matrix made again while drawn, 0x464BF0) is judged by where it is around
+// the target, not by its matrix: looking back moves it to the other side of
+// the car one step before its own matrix turns, and that move, the car's
+// length less the car's travel in a step, can be under maxStepDistance, so
+// it was blended straight through the car (the stutter when letting go of
+// look back). Such a camera is a cut when its place around the target turns
+// more than maxStepAngle or moves more than maxStepDistance in the pair; its
+// own matrix, unused, is blended when it can be and else is the nearer one.
+static bool BlendCam(const Xform& a, const Xform& b, const Xform* ta, const Xform* tb, bool lookAt, float t, Xform* out) {
+    if (!ta || !tb) return Blend(a, b, t, out);
+    float oa[3], ob[3], la = 0, lb = 0, dot = 0, jump = 0;
+    for (int i = 0; i < 3; i++) {
+        oa[i] = a.p[i] - ta->p[i]; ob[i] = b.p[i] - tb->p[i];
+        la += oa[i] * oa[i]; lb += ob[i] * ob[i]; dot += oa[i] * ob[i];
+        jump += (ob[i] - oa[i]) * (ob[i] - oa[i]);
+    }
+    if (jump > g_cfg.maxStepDistance * g_cfg.maxStepDistance) return false;
+    if (la > 0.25f && lb > 0.25f) {
+        float c = dot / sqrtf(la * lb);
+        c = c > 1 ? 1 : c < -1 ? -1 : c;
+        if (acosf(c) * 57.29578f > g_cfg.maxStepAngle) return false;
+    }
+    if (Blend(a, b, t, out)) return true;
+    if (!lookAt) return false;
+    for (int i = 0; i < 3; i++) out->p[i] = a.p[i] + (b.p[i] - a.p[i]) * t;
+    memcpy(out->m, (t < 0.5f ? a : b).m, 36);
+    return true;
+}
+
 // The frame's time follows a smoothed frame clock: frames reach the screen
 // on the display's schedule, not when the CPU happens to start them.
 static LONGLONG g_ftLast = 0, g_ftInterval = 0;
@@ -243,6 +280,9 @@ static const Entry* FindEntry(const Snapshot& s, DWORD obj, int kind) {
 static Snapshot g_live;                         // the simulation's values while a frame is drawn
 static bool g_wrote[kMaxEntries];
 static Xform g_camLive[2];
+static bool g_camSet[2];                        // the camera's type and car were set for this frame
+static short g_camType[2], g_camTypeDraw[2];    // (live, drawn with)
+static DWORD g_camCar[2], g_camCarDraw[2];
 
 static void StatsLog() {
     static LONGLONG last = 0;
@@ -291,26 +331,54 @@ extern "C" void __cdecl PreRender() {
     if (t < 0) t = 0;
     if (t > 1) t = 1;
 
-    // A camera cut between the two steps, or since the newest: the frame is
-    // drawn at the newest step, cars and camera alike.
+    // Everything is drawn at the moment r. What can't be blended across
+    // this pair takes the snapshot nearer to r, not its live value: the live
+    // values are the newest step, one to two steps ahead of r, and drawing
+    // them for the frames of a cut (looking back, a camera switch, a jump)
+    // and then going back to r made the picture jump ahead and back.
+    //  - A camera that changed type or car between A and B, or whose move
+    //    between them is too large to blend: the nearer snapshot's camera.
+    //  - A camera that changed type or car after B (the game already uses
+    //    another one): B's camera, until r reaches the change.
+    //  - A car that can't be blended: the nearer snapshot's place.
+    // The cameras' type and car are set for the frame and put back after it.
+    const Snapshot* N = t < 0.5f ? A : B;
     Collect(g_live);
     for (int v = 0; v < 2; v++) {
-        if (A->camType[v] != B->camType[v] || A->camCar[v] != B->camCar[v] ||
-            g_live.camType[v] != B->camType[v] || g_live.camCar[v] != B->camCar[v]) { g_cuts++; return; }
         DWORD cam = kCamState + v * kCamStride;
+        g_camSet[v] = false;
         const Entry* ca = FindEntry(*A, cam, 1);
         const Entry* cb = FindEntry(*B, cam, 1);
-        Xform tmp;
-        if (ca && cb && !Blend(ca->x, cb->x, 0.5f, &tmp)) { g_cuts++; return; }
+        if (!ca || !cb) continue;
+        const Snapshot* use = nullptr;
+        Xform x;
+        if (g_live.camType[v] != B->camType[v] || g_live.camCar[v] != B->camCar[v]) use = B;
+        else if (A->camType[v] != B->camType[v] || A->camCar[v] != B->camCar[v]) use = N;
+        else {
+            bool tgt = A->camTgt[v] && A->camTgt[v] == B->camTgt[v];
+            bool lookAt = (*(BYTE*)(cam + 0xD8) & 8) != 0;
+            if (!BlendCam(ca->x, cb->x, tgt ? &A->tgt[v] : nullptr, tgt ? &B->tgt[v] : nullptr, lookAt, t, &x)) use = N;
+        }
+        if (use) {
+            g_cuts++;
+            WriteXform(cam, 1, (use == A ? ca : cb)->x);
+            g_camType[v] = *(short*)(cam + 0xD4); g_camCar[v] = *(DWORD*)(cam + 0x18);
+            g_camTypeDraw[v] = use->camType[v]; g_camCarDraw[v] = use->camCar[v];
+            *(short*)(cam + 0xD4) = use->camType[v]; *(DWORD*)(cam + 0x18) = use->camCar[v];
+            g_camSet[v] = true;
+        } else WriteXform(cam, 1, x);
     }
     for (int i = 0; i < g_live.n; i++) {
         g_wrote[i] = false;
         const Entry& cur = g_live.e[i];
-        const Entry* pa = FindEntry(*A, cur.obj, cur.kind);
-        const Entry* pb = FindEntry(*B, cur.obj, cur.kind);
+        if (cur.kind != 0) continue;
+        const Entry* pa = FindEntry(*A, cur.obj, 0);
+        const Entry* pb = FindEntry(*B, cur.obj, 0);
         if (!pa || !pb) continue;
         Xform x;
-        if (Blend(pa->x, pb->x, t, &x)) { WriteXform(cur.obj, cur.kind, x); g_wrote[i] = true; }
+        if (Blend(pa->x, pb->x, t, &x)) WriteXform(cur.obj, 0, x);
+        else WriteXform(cur.obj, 0, (N == A ? pa : pb)->x);
+        g_wrote[i] = true;
     }
     g_blended++;
     g_applied = true;
@@ -319,7 +387,14 @@ extern "C" void __cdecl PostRender() {
     if (g_applied)
         for (int i = 0; i < g_live.n; i++)
             if (g_wrote[i] && g_live.e[i].kind == 0) WriteXform(g_live.e[i].obj, 0, g_live.e[i].x);
-    for (int v = 0; v < 2; v++) WriteXform(kCamState + v * kCamStride, 1, g_camLive[v]);
+    for (int v = 0; v < 2; v++) {
+        DWORD cam = kCamState + v * kCamStride;
+        WriteXform(cam, 1, g_camLive[v]);
+        if (!g_camSet[v]) continue;              // the live type and car back, unless the render changed them
+        if (*(short*)(cam + 0xD4) == g_camTypeDraw[v]) *(short*)(cam + 0xD4) = g_camType[v];
+        if (*(DWORD*)(cam + 0x18) == g_camCarDraw[v]) *(DWORD*)(cam + 0x18) = g_camCar[v];
+        g_camSet[v] = false;
+    }
     g_applied = false;
 }
 
@@ -329,9 +404,15 @@ extern "C" void CamOnlyStub();
 asm(".text\n"
     ".globl _StepStub\n"
     "_StepStub:\n"
+    "    pushfl\n"
+    "    pushal\n"
+    "    call _ProfSimBegin\n"
+    "    popal\n"
+    "    popfl\n"
     "    call *_g_fnSimStep\n"
     "    pushfl\n"
     "    pushal\n"
+    "    call _ProfSimEnd\n"
     "    call _OnSimStep\n"
     "    popal\n"
     "    popfl\n"
@@ -341,11 +422,13 @@ asm(".text\n"
     "    pushfl\n"
     "    pushal\n"
     "    call _PreRender\n"
+    "    call _ProfRenderBegin\n"
     "    popal\n"
     "    popfl\n"
     "    call *_g_fnRender\n"
     "    pushfl\n"
     "    pushal\n"
+    "    call _ProfRenderEnd\n"
     "    call _PostRender\n"
     "    popal\n"
     "    popfl\n"

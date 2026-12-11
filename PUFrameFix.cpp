@@ -62,6 +62,7 @@
 #include "src/widescreen.h"
 #include "src/threads.h"
 #include "src/compat.h"
+#include "src/perf.h"
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
@@ -76,6 +77,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         InstallHeapZero();
         InstallSafeTerminate();
         InstallHardwareFix();
+        InstallPerf();
         InstallRenderer();
         InstallFov();
         InstallWidescreen();
